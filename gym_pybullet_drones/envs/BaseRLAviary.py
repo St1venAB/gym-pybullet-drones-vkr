@@ -25,7 +25,10 @@ class BaseRLAviary(BaseAviary):
                  gui=False,
                  record=False,
                  obs: ObservationType=ObservationType.KIN,
-                 act: ActionType=ActionType.RPM
+                 act: ActionType=ActionType.RPM,
+                 img_res=None,
+                 img_frame_per_sec=None,
+                 cam_fov=60.0
                  ):
         """Initialization of a generic single and multi-agent RL environment.
 
@@ -89,6 +92,9 @@ class BaseRLAviary(BaseAviary):
                          obstacles=True, # Add obstacles for RGB observations and/or FlyThruGate
                          user_debug_gui=False, # Remove of RPM sliders from all single agent learning aviaries
                          vision_attributes=vision_attributes,
+                         img_res=img_res,
+                         img_frame_per_sec=img_frame_per_sec,
+                         cam_fov=cam_fov,
                          )
         #### Set a limit on the maximum target speed ###############
         if act == ActionType.VEL:

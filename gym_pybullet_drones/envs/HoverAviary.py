@@ -18,7 +18,10 @@ class HoverAviary(BaseRLAviary):
                  gui=False,
                  record=False,
                  obs: ObservationType=ObservationType.KIN,
-                 act: ActionType=ActionType.RPM
+                 act: ActionType=ActionType.RPM,
+                 img_res=None,
+                 img_frame_per_sec=None,
+                 cam_fov=60.0
                  ):
         """Initialization of a single agent RL environment.
 
@@ -60,7 +63,10 @@ class HoverAviary(BaseRLAviary):
                          gui=gui,
                          record=record,
                          obs=obs,
-                         act=act
+                         act=act,
+                         img_res=img_res,
+                         img_frame_per_sec=img_frame_per_sec,
+                         cam_fov=cam_fov
                          )
 
     ################################################################################

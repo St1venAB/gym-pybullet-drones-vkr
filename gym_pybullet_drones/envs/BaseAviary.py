@@ -36,6 +36,9 @@ class BaseAviary(gym.Env):
                  obstacles=False,
                  user_debug_gui=True,
                  vision_attributes=False,
+                 img_res=None,
+                 img_frame_per_sec=None,
+                 cam_fov=60.0,
                  output_folder='results'
                  ):
         """Initialization of a generic aviary environment.
@@ -131,16 +134,27 @@ class BaseAviary(gym.Env):
             self.ONBOARD_IMG_PATH = os.path.join(self.OUTPUT_FOLDER, "recording_" + datetime.now().strftime("%m.%d.%Y_%H.%M.%S"))
             os.makedirs(os.path.dirname(self.ONBOARD_IMG_PATH), exist_ok=True)
         self.VISION_ATTR = vision_attributes
+        self.CAM_FOV = float(cam_fov)
         if self.VISION_ATTR:
-            self.IMG_RES = np.array([64, 48])
-            self.IMG_FRAME_PER_SEC = 24
-            self.IMG_CAPTURE_FREQ = int(self.PYB_FREQ/self.IMG_FRAME_PER_SEC)
+            self.IMG_RES = np.array(img_res if img_res is not None else [64, 48])
+            if img_frame_per_sec is None:
+                img_frame_per_sec = min(30, self.CTRL_FREQ)
+            candidates = [d for d in range(1, self.CTRL_FREQ + 1)
+                          if self.CTRL_FREQ % d == 0 and d <= int(img_frame_per_sec)]
+            if not candidates:
+                candidates = [1]
+            self.IMG_FRAME_PER_SEC = int(max(candidates))
+            self.IMG_CAPTURE_FREQ = int(self.PYB_FREQ / self.IMG_FRAME_PER_SEC)
             self.rgb = np.zeros(((self.NUM_DRONES, self.IMG_RES[1], self.IMG_RES[0], 4)))
             self.dep = np.ones(((self.NUM_DRONES, self.IMG_RES[1], self.IMG_RES[0])))
             self.seg = np.zeros(((self.NUM_DRONES, self.IMG_RES[1], self.IMG_RES[0])))
-            if self.IMG_CAPTURE_FREQ%self.PYB_STEPS_PER_CTRL != 0:
-                print("[ERROR] in BaseAviary.__init__(), PyBullet and control frequencies incompatible with the desired video capture frame rate ({:f}Hz)".format(self.IMG_FRAME_PER_SEC))
-                exit()
+            if self.IMG_CAPTURE_FREQ % self.PYB_STEPS_PER_CTRL != 0:
+                raise ValueError(
+                    "[ERROR] in BaseAviary.__init__(), PyBullet and control "
+                    "frequencies incompatible with capture rate ({:f} Hz)".format(
+                        self.IMG_FRAME_PER_SEC
+                    )
+                )
             if self.RECORD:
                 for i in range(self.NUM_DRONES):
                     os.makedirs(os.path.dirname(self.ONBOARD_IMG_PATH+"/drone_"+str(i)+"/"), exist_ok=True)
@@ -597,7 +611,7 @@ class BaseAviary(gym.Env):
                                              cameraUpVector=[0, 0, 1],
                                              physicsClientId=self.CLIENT
                                              )
-        DRONE_CAM_PRO =  p.computeProjectionMatrixFOV(fov=60.0,
+        DRONE_CAM_PRO =  p.computeProjectionMatrixFOV(fov=getattr(self, 'CAM_FOV', 60.0),
                                                       aspect=1.0,
                                                       nearVal=self.L,
                                                       farVal=1000.0

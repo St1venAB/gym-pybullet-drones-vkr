@@ -53,6 +53,9 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         active_ahead: float = 25.0,
         n_rays: int = 15,
         ray_range: float = 10.0,
+        img_res=None,
+        img_frame_per_sec=None,
+        cam_fov: float = 75.0,
     ):
         # Attributes required before BaseAviary.__init__(), because
         # _observationSpace() and _addObstacles() are called inside it.
@@ -113,6 +116,9 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
             drag_range=drag_range,
             pos_sigma=0.5,
             precision_weight=0.0,
+            img_res=img_res,
+            img_frame_per_sec=img_frame_per_sec,
+            cam_fov=cam_fov,
         )
         self.OBSTACLES = True
 
