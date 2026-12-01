@@ -8,5 +8,5 @@ stable-baselines3>=2.8
 control>=0.10
 pytest>=9.0
 pandas>=2.2
-opencv-python>=4.10
+opencv-python>=5.1.0.95
 python-docx>=1.1
