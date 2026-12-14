@@ -26,6 +26,7 @@ def expert_action(env, obs):
     c, s = np.cos(-yaw), np.sin(-yaw)
     r_body = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
     offset = r_body @ world_offset
+    target_vel_body = r_body @ np.asarray(env.target_vel, dtype=float)
 
     rays = np.asarray(obs[0, -env.N_RAYS:], dtype=float)
     if rays.size == env.N_RAYS:
@@ -38,11 +39,13 @@ def expert_action(env, obs):
     else:
         avoidance = 0.0
 
-    feedforward = float(getattr(env, "target_speed", 1.1)) / max(env.PID_VX_LIMIT, 1e-6)
     action = np.array([
-        np.clip(feedforward + offset[0] / max(env.PID_VX_LIMIT, 1e-6), -1.0, 1.0),
-        np.clip(offset[1] / max(env.PID_VY_LIMIT, 1e-6) + avoidance, -1.0, 1.0),
-        np.clip(offset[2] / max(env.PID_VZ_LIMIT, 1e-6), -1.0, 1.0),
+        np.clip(target_vel_body[0] / max(env.PID_VX_LIMIT, 1e-6)
+                + offset[0] / max(env.PID_VX_LIMIT, 1e-6), -1.0, 1.0),
+        np.clip(target_vel_body[1] / max(env.PID_VY_LIMIT, 1e-6)
+                + offset[1] / max(env.PID_VY_LIMIT, 1e-6) + avoidance, -1.0, 1.0),
+        np.clip(target_vel_body[2] / max(env.PID_VZ_LIMIT, 1e-6)
+                + offset[2] / max(env.PID_VZ_LIMIT, 1e-6), -1.0, 1.0),
         0.0,
     ], dtype=np.float32)
     return action.reshape(1, 4)

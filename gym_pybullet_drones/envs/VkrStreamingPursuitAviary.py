@@ -49,6 +49,10 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         ceiling: float = 2.8,
         target_speed: float = 1.1,
         target_speed_range: float = 0.15,
+        maneuver_scale: float = 1.0,
+        speed_variation: float = 0.20,
+        reverse_prob: float = 0.35,
+        endless: bool = False,
         capture_radius: float = 0.30,
         capture_steps: int = 8,
         active_behind: float = 10.0,
@@ -66,6 +70,10 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         self.CEIL = float(ceiling)
         self.TARGET_SPEED = float(target_speed)
         self.TARGET_SPEED_RANGE = float(target_speed_range)
+        self.MANEUVER_SCALE = float(maneuver_scale)
+        self.SPEED_VARIATION = float(speed_variation)
+        self.REVERSE_PROB = float(reverse_prob)
+        self.ENDLESS = bool(endless)
         self.CAPTURE_RADIUS = float(capture_radius)
         self.CAPTURE_STEPS = int(capture_steps)
         self.ACTIVE_BEHIND = float(active_behind)
@@ -75,8 +83,14 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
 
         self._chunks = []
         self._gates = {}
+        self._chunk_pattern = {}
+        self._chunk_speed = {}
         self._next_index = 0
         self._episode_seed = 0
+        self._target_dir = 1
+        self._reverse_remaining = 0.0
+        self._last_reverse_chunk = -1
+        self._max_target_x = 0.0
 
         self.obstacle_bodies = []
         self.obstacle_specs = []
@@ -138,138 +152,115 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         x0 = float(index * self.CHUNK_LEN)
         x1 = x0 + self.CHUNK_LEN
 
+        cycle = ("left", "right", "over", "under", "slalom")
+        pattern = "start" if index == 0 else cycle[(index - 1) % len(cycle)]
+
         if index == 0:
             gate_y, gate_z = 0.0, 1.2
         else:
             prev_y, prev_z = self._gates[index - 1]
-            gate_y = float(np.clip(prev_y + rng.uniform(-0.8, 0.8), -2.0, 2.0))
-            gate_z = float(np.clip(prev_z + rng.uniform(-0.2, 0.2), 0.9, 1.6))
+            lateral = float(rng.uniform(1.6, 2.5)) * self.MANEUVER_SCALE
+            vertical = float(rng.uniform(0.7, 1.1)) * self.MANEUVER_SCALE
+
+            if pattern in ("left", "right", "slalom"):
+                if pattern == "left":
+                    side = -1.0
+                elif pattern == "right":
+                    side = 1.0
+                else:
+                    side = 1.0 if index % 2 == 0 else -1.0
+                gate_y = float(np.clip(prev_y + side * lateral, -2.2, 2.2))
+                if abs(gate_y - prev_y) < 0.7:
+                    gate_y = float(np.clip(prev_y - side * lateral, -2.2, 2.2))
+                gate_z = float(np.clip(prev_z + rng.uniform(-0.12, 0.12), 0.8, 1.7))
+            else:
+                z_side = 1.0 if pattern == "over" else -1.0
+                gate_z = float(np.clip(prev_z + z_side * vertical, 0.75, 2.2))
+                if abs(gate_z - prev_z) < 0.4:
+                    gate_z = float(np.clip(prev_z - z_side * vertical, 0.75, 2.2))
+                gate_y = float(np.clip(prev_y + rng.uniform(-0.35, 0.35), -2.2, 2.2))
+
         self._gates[index] = (gate_y, gate_z)
+        self._chunk_pattern[index] = pattern
+        self._chunk_speed[index] = float(
+            self.TARGET_SPEED
+            * rng.uniform(1.0 - self.SPEED_VARIATION, 1.0 + self.SPEED_VARIATION)
+        )
 
         bodies = []
         if index > 0:
-            pattern = rng.choice(
-                ["pillar_gate", "window", "top_bar", "bottom_bar", "slalom"]
-            )
-            if pattern == "pillar_gate":
-                gap = float(rng.uniform(1.0, 1.6))
-                radius = float(rng.uniform(0.15, 0.22))
-                height = 3.0
-                x = float(x0 + rng.uniform(1.8, 3.2))
-                for y in (gate_y - gap / 2.0 - radius, gate_y + gap / 2.0 + radius):
-                    y = float(np.clip(y, -2.8, 2.8))
-                    col = p.createCollisionShape(
-                        p.GEOM_CYLINDER, radius=radius, height=height,
-                        physicsClientId=self.CLIENT,
-                    )
-                    vis = p.createVisualShape(
-                        p.GEOM_CYLINDER, radius=radius, length=height,
-                        rgbaColor=[0.25, 0.45, 0.9, 1.0],
-                        physicsClientId=self.CLIENT,
-                    )
-                    body = p.createMultiBody(
-                        baseMass=0, baseCollisionShapeIndex=col,
-                        baseVisualShapeIndex=vis,
-                        basePosition=[x, y, height / 2.0],
-                        physicsClientId=self.CLIENT,
-                    )
-                    bodies.append(body)
+            thick = 0.18
+            lateral_color = [0.9, 0.45, 0.12, 1.0]
+            vertical_color = [0.2, 0.65, 0.85, 1.0]
 
-            elif pattern == "window":
-                xw = float(x0 + 2.5)
-                hw = float(rng.uniform(0.6, 0.8))
-                hh = float(rng.uniform(0.45, 0.6))
-                thick = 0.12
-                # left / right slabs
-                for y0b, y1b in ((-3.0, gate_y - hw), (gate_y + hw, 3.0)):
-                    if y1b - y0b < 0.05:
-                        continue
-                    yc = (y0b + y1b) / 2.0
-                    yh = (y1b - y0b) / 2.0
-                    col = p.createCollisionShape(
-                        p.GEOM_BOX, halfExtents=[thick / 2.0, yh, 1.5],
-                        physicsClientId=self.CLIENT,
-                    )
-                    vis = p.createVisualShape(
-                        p.GEOM_BOX, halfExtents=[thick / 2.0, yh, 1.5],
-                        rgbaColor=[0.85, 0.55, 0.2, 1.0],
-                        physicsClientId=self.CLIENT,
-                    )
-                    body = p.createMultiBody(
-                        baseMass=0, baseCollisionShapeIndex=col,
-                        baseVisualShapeIndex=vis,
-                        basePosition=[xw, yc, 1.5],
-                        physicsClientId=self.CLIENT,
-                    )
-                    bodies.append(body)
-                # bottom / top slabs
-                for z0b, z1b in ((0.0, gate_z - hh), (gate_z + hh, 3.0)):
-                    if z1b - z0b < 0.05:
-                        continue
-                    zc = (z0b + z1b) / 2.0
-                    zh = (z1b - z0b) / 2.0
-                    col = p.createCollisionShape(
-                        p.GEOM_BOX, halfExtents=[thick / 2.0, 3.0, zh],
-                        physicsClientId=self.CLIENT,
-                    )
-                    vis = p.createVisualShape(
-                        p.GEOM_BOX, halfExtents=[thick / 2.0, 3.0, zh],
-                        rgbaColor=[0.85, 0.55, 0.2, 1.0],
-                        physicsClientId=self.CLIENT,
-                    )
-                    body = p.createMultiBody(
-                        baseMass=0, baseCollisionShapeIndex=col,
-                        baseVisualShapeIndex=vis,
-                        basePosition=[xw, 0.0, zc],
-                        physicsClientId=self.CLIENT,
-                    )
-                    bodies.append(body)
-
-            elif pattern in ("top_bar", "bottom_bar"):
-                xb = float(x0 + 2.5)
-                if pattern == "top_bar":
-                    zc = gate_z + 0.55
-                else:
-                    zc = gate_z - 0.55
+            def add_box(cx, cy, cz, hx, hy, hz, color):
+                if hy <= 0.03 or hz <= 0.03:
+                    return
                 col = p.createCollisionShape(
-                    p.GEOM_BOX, halfExtents=[3.0, 0.12, 0.1],
+                    p.GEOM_BOX, halfExtents=[hx, hy, hz],
                     physicsClientId=self.CLIENT,
                 )
                 vis = p.createVisualShape(
-                    p.GEOM_BOX, halfExtents=[3.0, 0.12, 0.1],
-                    rgbaColor=[0.9, 0.6, 0.15, 1.0],
-                    physicsClientId=self.CLIENT,
+                    p.GEOM_BOX, halfExtents=[hx, hy, hz],
+                    rgbaColor=color, physicsClientId=self.CLIENT,
                 )
                 body = p.createMultiBody(
                     baseMass=0, baseCollisionShapeIndex=col,
                     baseVisualShapeIndex=vis,
-                    basePosition=[xb, 0.0, zc],
-                    physicsClientId=self.CLIENT,
+                    basePosition=[cx, cy, cz], physicsClientId=self.CLIENT,
                 )
                 bodies.append(body)
 
-            elif pattern == "slalom":
-                radius = 0.18
-                height = 3.0
-                for i, x in enumerate((x0 + 1.5, x0 + 2.5, x0 + 3.5)):
-                    y = gate_y + (0.9 if i % 2 == 0 else -0.9)
-                    y = float(np.clip(y, -2.8, 2.8))
-                    col = p.createCollisionShape(
-                        p.GEOM_CYLINDER, radius=radius, height=height,
-                        physicsClientId=self.CLIENT,
-                    )
-                    vis = p.createVisualShape(
-                        p.GEOM_CYLINDER, radius=radius, length=height,
-                        rgbaColor=[0.25, 0.45, 0.9, 1.0],
-                        physicsClientId=self.CLIENT,
-                    )
-                    body = p.createMultiBody(
-                        baseMass=0, baseCollisionShapeIndex=col,
-                        baseVisualShapeIndex=vis,
-                        basePosition=[float(x), y, height / 2.0],
-                        physicsClientId=self.CLIENT,
-                    )
-                    bodies.append(body)
+            def add_lateral_gate(x, gap_y, gap_half):
+                y_min, y_max = -self.CORRIDOR_HALF, self.CORRIDOR_HALF
+                lo, hi = y_min, gap_y - gap_half
+                if hi - lo > 0.05:
+                    add_box(x, (lo + hi) / 2.0, self.CEIL / 2.0,
+                            thick / 2.0, (hi - lo) / 2.0, self.CEIL / 2.0,
+                            lateral_color)
+                lo, hi = gap_y + gap_half, y_max
+                if hi - lo > 0.05:
+                    add_box(x, (lo + hi) / 2.0, self.CEIL / 2.0,
+                            thick / 2.0, (hi - lo) / 2.0, self.CEIL / 2.0,
+                            lateral_color)
+
+            def add_vertical_gate(x, gap_z, gap_half):
+                z_min, z_max = 0.0, self.CEIL
+                lo, hi = z_min, gap_z - gap_half
+                if hi - lo > 0.05:
+                    add_box(x, 0.0, (lo + hi) / 2.0,
+                            thick / 2.0, self.CORRIDOR_HALF, (hi - lo) / 2.0,
+                            vertical_color)
+                lo, hi = gap_z + gap_half, z_max
+                if hi - lo > 0.05:
+                    add_box(x, 0.0, (lo + hi) / 2.0,
+                            thick / 2.0, self.CORRIDOR_HALF, (hi - lo) / 2.0,
+                            vertical_color)
+
+            if pattern in ("left", "right", "slalom"):
+                xs = (x0 + 2.0, x0 + 3.8) if pattern == "slalom" else (x0 + 3.8,)
+                gap_half = 0.9 if pattern == "slalom" else 0.85
+                for xp in xs:
+                    gap_y, gap_z = self._target_route_at(xp)
+                    add_lateral_gate(xp, gap_y, gap_half)
+                    self.obstacle_specs.append({
+                        "chunk": index,
+                        "pattern": pattern,
+                        "x": float(xp),
+                        "gap_y": float(gap_y),
+                        "gap_z": float(gap_z),
+                    })
+            else:
+                xp = x0 + 3.8
+                gap_y, gap_z = self._target_route_at(xp)
+                add_vertical_gate(xp, gap_z, 0.72)
+                self.obstacle_specs.append({
+                    "chunk": index,
+                    "pattern": pattern,
+                    "x": float(xp),
+                    "gap_y": float(gap_y),
+                    "gap_z": float(gap_z),
+                })
 
         chunk = {
             "index": index,
@@ -277,6 +268,7 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
             "x1": x1,
             "gate_y": gate_y,
             "gate_z": gate_z,
+            "pattern": pattern,
             "bodies": bodies,
         }
         self._chunks.append(chunk)
@@ -302,35 +294,57 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         if not self._gates:
             return 0.0, 1.2
         idx = int(np.floor(x / self.CHUNK_LEN))
-        idx = int(np.clip(idx, 0, len(self._gates) - 1))
+        idx = int(np.clip(idx, 0, max(self._gates.keys())))
         x0 = idx * self.CHUNK_LEN
         t = float(np.clip((x - x0) / self.CHUNK_LEN, 0.0, 1.0))
         s = 3.0 * t * t - 2.0 * t * t * t
-        y0, z0 = self._gates[idx]
-        if idx + 1 in self._gates:
-            y1, z1 = self._gates[idx + 1]
-        else:
-            y1, z1 = y0, z0
+        y1, z1 = self._gates[idx]
+        y0, z0 = self._gates.get(idx - 1, (y1, z1))
         return float(y0 + (y1 - y0) * s), float(z0 + (z1 - z0) * s)
 
     def _advance_target(self, dt):
         drone_pos = self._getDroneStateVector(0)[0:3]
         distance = float(np.linalg.norm(self.target_pos - drone_pos))
 
-        speed = self.target_speed
+        chunk_idx = int(np.floor(max(float(self.target_pos[0]), 0.0) / self.CHUNK_LEN))
+        base_speed = float(self._chunk_speed.get(chunk_idx, self.target_speed))
+        speed = base_speed
         if distance > 4.0:
             speed *= 0.7
         if distance < 1.5:
-            speed *= 1.2
-        speed = float(np.clip(speed, 0.6, 1.4))
+            speed *= 1.15
+        speed = float(np.clip(speed, 0.55, 1.6))
 
-        new_x = float(self.target_pos[0] + speed * dt)
+        # Occasionally reverse along the same route.  The target still follows
+        # the gate curve, so a reversal is a real change of movement direction
+        # that the drone has to react to.
+        if self._target_dir > 0 and chunk_idx > self._last_reverse_chunk:
+            self._last_reverse_chunk = chunk_idx
+            if chunk_idx >= 2 and float(self.np_random.random()) < self.REVERSE_PROB:
+                self._target_dir = -1
+                self._reverse_remaining = float(
+                    self.np_random.uniform(1.5, 3.0) * self.MANEUVER_SCALE
+                )
+
+        step = self._target_dir * speed * dt
+        if self._target_dir < 0:
+            step = max(step, -self._reverse_remaining)
+            self._reverse_remaining = max(0.0, self._reverse_remaining + step)
+            if self._reverse_remaining <= 1e-6:
+                self._target_dir = 1
+
+        new_x = float(np.clip(self.target_pos[0] + step, 0.5, 1e6))
+        self._max_target_x = max(self._max_target_x, new_x)
         new_y, new_z = self._target_route_at(new_x)
         old_pos = self.target_pos.copy()
         self.target_pos = np.array([new_x, new_y, new_z], dtype=float)
         self.target_vel = (self.target_pos - old_pos) / max(dt, 1e-6)
 
-        self.target_pos[1] = float(np.clip(self.target_pos[1], -self.CORRIDOR_HALF + 0.2, self.CORRIDOR_HALF - 0.2))
+        self.target_pos[1] = float(np.clip(
+            self.target_pos[1],
+            -self.CORRIDOR_HALF + 0.2,
+            self.CORRIDOR_HALF - 0.2,
+        ))
         self.target_pos[2] = float(np.clip(self.target_pos[2], 0.5, self.CEIL - 0.2))
 
         if self.target_body is not None:
@@ -338,7 +352,8 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                 self.target_body, self.target_pos.tolist(), [0, 0, 0, 1],
                 physicsClientId=self.CLIENT,
             )
-        self._ensure_chunks_ahead(new_x + 10.0)
+        ahead_x = max(new_x, float(self.pos[0, 0]))
+        self._ensure_chunks_ahead(ahead_x + self.ACTIVE_AHEAD)
 
     ########################################################################
     # Obstacles / target ####################################################
@@ -355,7 +370,13 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         self.obstacle_specs = []
         self._chunks = []
         self._gates = {}
+        self._chunk_pattern = {}
+        self._chunk_speed = {}
         self._next_index = 0
+        self._target_dir = 1
+        self._reverse_remaining = 0.0
+        self._last_reverse_chunk = -1
+        self._max_target_x = 0.0
         self.captured = False
         self.collided = False
         self._capture_counter = 0
@@ -558,7 +579,10 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         else:
             r_approach = 0.0
 
-        r_forward = 0.5 * float(np.clip(vel[0], -1.0, 1.0))
+        target_speed_norm = max(float(np.linalg.norm(self.target_vel)), 1e-6)
+        r_forward = 0.5 * float(np.clip(
+            np.dot(vel, self.target_vel) / target_speed_norm, -1.0, 1.0
+        ))
         r_alt = -0.5 * float((pos[2] - 1.2) ** 2)
 
         rays = self._compute_rays(pos, float(rpy[2]))
@@ -640,6 +664,8 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         )
 
     def _computeTruncated(self):
+        if self.ENDLESS:
+            return False
         return self.step_counter / self.PYB_FREQ > self.EPISODE_LEN_SEC
 
     def _computeInfo(self):
@@ -653,4 +679,8 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         info["cfg_target_speed"] = self.target_speed
         info["cfg_capture_radius"] = self.CAPTURE_RADIUS
         info["cfg_n_rays"] = self.N_RAYS
+        info["cfg_maneuver_scale"] = self.MANEUVER_SCALE
+        info["cfg_speed_variation"] = self.SPEED_VARIATION
+        info["cfg_target_direction"] = float(self._target_dir)
+        info["cfg_endless"] = float(self.ENDLESS)
         return info

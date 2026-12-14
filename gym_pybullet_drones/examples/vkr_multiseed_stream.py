@@ -51,6 +51,9 @@ def common_args(seed, args):
         "--seed", str(seed),
         "--output-root", args.output_root,
         "--target-speed", str(args.target_speed),
+        "--maneuver-scale", str(args.maneuver_scale),
+        "--speed-variation", str(args.speed_variation),
+        "--reverse-prob", str(args.reverse_prob),
         "--timesteps", str(args.timesteps),
     ]
 
@@ -67,6 +70,9 @@ def main():
     parser.add_argument("--device", choices=["auto", "cuda", "cpu"], default="cpu")
     parser.add_argument("--output-root", default=DEFAULT_OUTPUT)
     parser.add_argument("--target-speed", type=float, default=1.1)
+    parser.add_argument("--maneuver-scale", type=float, default=1.0)
+    parser.add_argument("--speed-variation", type=float, default=0.20)
+    parser.add_argument("--reverse-prob", type=float, default=0.35)
     parser.add_argument("--skip-existing", action="store_true")
     args = parser.parse_args()
 

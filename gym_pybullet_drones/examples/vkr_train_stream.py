@@ -157,6 +157,9 @@ def parse_args():
     parser.add_argument("--target-speed", type=float, default=1.1)
     parser.add_argument("--corridor-half-width", type=float, default=3.0)
     parser.add_argument("--chunk-len", type=float, default=5.0)
+    parser.add_argument("--maneuver-scale", type=float, default=1.0)
+    parser.add_argument("--speed-variation", type=float, default=0.20)
+    parser.add_argument("--reverse-prob", type=float, default=0.35)
     return parser.parse_args()
 
 
@@ -191,6 +194,9 @@ def env_kwargs_for(args):
         target_speed=args.target_speed,
         corridor_half_width=args.corridor_half_width,
         chunk_len=args.chunk_len,
+        maneuver_scale=args.maneuver_scale,
+        speed_variation=args.speed_variation,
+        reverse_prob=args.reverse_prob,
     )
     if args.obs in ("perception", "vision"):
         kwargs.update(img_res=[128, 96], img_frame_per_sec=15, cam_fov=75.0)
