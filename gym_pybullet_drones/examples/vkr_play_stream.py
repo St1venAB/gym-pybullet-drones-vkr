@@ -15,6 +15,11 @@ from stable_baselines3 import PPO
 from gym_pybullet_drones.envs.VkrStreamingPursuitAviary import VkrStreamingPursuitAviary
 from gym_pybullet_drones.envs.VkrPerceptionPursuitAviary import VkrPerceptionPursuitAviary
 from gym_pybullet_drones.envs.VkrVisionPursuitAviary import VkrVisionPursuitAviary
+from gym_pybullet_drones.envs.VkrPidStreamingPursuitAviary import (
+    VkrPidStreamingPursuitAviary,
+    VkrPidPerceptionPursuitAviary,
+    VkrPidVisionPursuitAviary,
+)
 from gym_pybullet_drones.utils.utils import sync
 
 
@@ -28,6 +33,12 @@ def env_for(obs, args):
         target_speed=args.target_speed,
         episode_len_sec=args.episode_len_sec,
     )
+    if args.control == "pid":
+        if obs == "perception":
+            return VkrPidPerceptionPursuitAviary(**kwargs)
+        if obs == "vision":
+            return VkrPidVisionPursuitAviary(**kwargs)
+        return VkrPidStreamingPursuitAviary(**kwargs)
     if obs == "perception":
         return VkrPerceptionPursuitAviary(**kwargs)
     if obs == "vision":
@@ -125,6 +136,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
     parser.add_argument("--obs", choices=["kin", "perception", "vision"], default="kin")
+    parser.add_argument("--control", choices=["rpm", "pid"], default="rpm")
     parser.add_argument("--episodes", type=int, default=3)
     parser.add_argument("--gui", type=int, default=1)
     parser.add_argument("--record", type=int, default=0)

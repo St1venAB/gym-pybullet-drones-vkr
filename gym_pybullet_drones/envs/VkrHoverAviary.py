@@ -42,6 +42,9 @@ class VkrHoverAviary(HoverAviary):
         drag_range: float = 0.30,
         pos_sigma: float = 0.5,
         precision_weight: float = 0.0,
+        img_res=None,
+        img_frame_per_sec=None,
+        cam_fov: float = 60.0,
     ):
         """Initialize the VKR hover environment.
 
@@ -78,6 +81,9 @@ class VkrHoverAviary(HoverAviary):
             record=record,
             obs=obs,
             act=act,
+            img_res=img_res,
+            img_frame_per_sec=img_frame_per_sec,
+            cam_fov=cam_fov,
         )
         self.EPISODE_LEN_SEC = episode_len_sec
         self.RPM_RANGE = float(rpm_range)

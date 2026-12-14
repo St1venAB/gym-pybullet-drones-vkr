@@ -23,17 +23,23 @@ from stable_baselines3 import PPO
 
 from gym_pybullet_drones.envs.VkrStreamingPursuitAviary import VkrStreamingPursuitAviary
 from gym_pybullet_drones.envs.VkrVisionPursuitAviary import VkrVisionPursuitAviary
+from gym_pybullet_drones.envs.VkrPidStreamingPursuitAviary import (
+    VkrPidStreamingPursuitAviary,
+    VkrPidVisionPursuitAviary,
+)
 from gym_pybullet_drones.utils.enums import DroneModel
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
-def make_envs(seed, target_speed=1.1):
-    teacher_env = VkrStreamingPursuitAviary(
+def make_envs(seed, target_speed=1.1, control="rpm"):
+    teacher_cls = VkrPidStreamingPursuitAviary if control == "pid" else VkrStreamingPursuitAviary
+    vision_cls = VkrPidVisionPursuitAviary if control == "pid" else VkrVisionPursuitAviary
+    teacher_env = teacher_cls(
         gui=False, record=False, randomize=False, target_speed=target_speed,
     )
-    vision_env = VkrVisionPursuitAviary(
+    vision_env = vision_cls(
         gui=False, record=False, randomize=False, target_speed=target_speed,
     )
     teacher_env.reset(seed=seed)
@@ -77,7 +83,7 @@ def cmd_collect(args):
     total = 0
     seed = args.seed
     ep = 0
-    teacher_env, vision_env = make_envs(seed + ep, args.target_speed)
+    teacher_env, vision_env = make_envs(seed + ep, args.target_speed, getattr(args, "control", "rpm"))
     obs_t, _ = teacher_env.reset(seed=seed + ep)
     obs_v, _ = vision_env.reset(seed=seed + ep)
     while total < args.steps:
@@ -95,7 +101,7 @@ def cmd_collect(args):
             ep += 1
             teacher_env.close()
             vision_env.close()
-            teacher_env, vision_env = make_envs(seed + ep, args.target_speed)
+            teacher_env, vision_env = make_envs(seed + ep, args.target_speed, getattr(args, "control", "rpm"))
             obs_t, _ = teacher_env.reset(seed=seed + ep)
             obs_v, _ = vision_env.reset(seed=seed + ep)
         if len(images) >= shard_size:
@@ -180,7 +186,7 @@ def cmd_dagger(args):
     teacher = PPO.load(args.teacher, device="cpu")
     seed = args.seed
     ep = 0
-    teacher_env, vision_env = make_envs(seed + ep, args.target_speed)
+    teacher_env, vision_env = make_envs(seed + ep, args.target_speed, getattr(args, "control", "rpm"))
     obs_t, _ = teacher_env.reset(seed=seed + ep)
     obs_v, _ = vision_env.reset(seed=seed + ep)
     total = 0
@@ -202,7 +208,7 @@ def cmd_dagger(args):
             ep += 1
             teacher_env.close()
             vision_env.close()
-            teacher_env, vision_env = make_envs(seed + ep, args.target_speed)
+            teacher_env, vision_env = make_envs(seed + ep, args.target_speed, getattr(args, "control", "rpm"))
             obs_t, _ = teacher_env.reset(seed=seed + ep)
             obs_v, _ = vision_env.reset(seed=seed + ep)
     teacher_env.close()
@@ -225,6 +231,7 @@ def parse_args():
 
     p = sub.add_parser("collect")
     p.add_argument("--teacher", required=True)
+    p.add_argument("--control", choices=["rpm", "pid"], default="rpm")
     p.add_argument("--output", required=True)
     p.add_argument("--steps", type=int, default=100000)
     p.add_argument("--seed", type=int, default=0)
@@ -241,6 +248,7 @@ def parse_args():
 
     p = sub.add_parser("dagger")
     p.add_argument("--teacher", required=True)
+    p.add_argument("--control", choices=["rpm", "pid"], default="rpm")
     p.add_argument("--student", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--steps", type=int, default=20000)

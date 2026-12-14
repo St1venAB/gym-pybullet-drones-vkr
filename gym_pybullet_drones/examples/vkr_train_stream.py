@@ -21,6 +21,11 @@ from stable_baselines3.common.vec_env import SubprocVecEnv
 from gym_pybullet_drones.envs.VkrStreamingPursuitAviary import VkrStreamingPursuitAviary
 from gym_pybullet_drones.envs.VkrPerceptionPursuitAviary import VkrPerceptionPursuitAviary
 from gym_pybullet_drones.envs.VkrVisionPursuitAviary import VkrVisionPursuitAviary
+from gym_pybullet_drones.envs.VkrPidStreamingPursuitAviary import (
+    VkrPidStreamingPursuitAviary,
+    VkrPidPerceptionPursuitAviary,
+    VkrPidVisionPursuitAviary,
+)
 from gym_pybullet_drones.utils.enums import Physics
 
 
@@ -139,6 +144,12 @@ def parse_args():
     parser.add_argument("--output-root", default=os.environ.get("VKR_OUTPUT_ROOT", "results/vkr"))
     parser.add_argument("--tag", default=None)
     parser.add_argument("--obs", choices=["kin", "perception", "vision"], default="kin")
+    parser.add_argument("--control", choices=["rpm", "pid"], default="rpm")
+    parser.add_argument("--pid-vx-limit", type=float, default=2.4)
+    parser.add_argument("--pid-vy-limit", type=float, default=1.0)
+    parser.add_argument("--pid-vz-limit", type=float, default=0.8)
+    parser.add_argument("--pid-yaw-rate-limit", type=float, default=0.5)
+    parser.add_argument("--pid-max-accel", type=float, default=6.0)
     parser.add_argument("--resume-from", default=None)
     parser.add_argument("--checkpoint-freq", type=int, default=50000)
     parser.add_argument("--eval-freq", type=int, default=20000)
@@ -149,7 +160,13 @@ def parse_args():
     return parser.parse_args()
 
 
-def env_class_for(obs):
+def env_class_for(obs, control="rpm"):
+    if control == "pid":
+        if obs == "perception":
+            return VkrPidPerceptionPursuitAviary
+        if obs == "vision":
+            return VkrPidVisionPursuitAviary
+        return VkrPidStreamingPursuitAviary
     if obs == "perception":
         return VkrPerceptionPursuitAviary
     if obs == "vision":
@@ -177,6 +194,14 @@ def env_kwargs_for(args):
     )
     if args.obs in ("perception", "vision"):
         kwargs.update(img_res=[128, 96], img_frame_per_sec=15, cam_fov=75.0)
+    if args.control == "pid":
+        kwargs.update(
+            pid_vx_limit=args.pid_vx_limit,
+            pid_vy_limit=args.pid_vy_limit,
+            pid_vz_limit=args.pid_vz_limit,
+            pid_yaw_rate_limit=args.pid_yaw_rate_limit,
+            pid_max_accel=args.pid_max_accel,
+        )
     return kwargs
 
 
@@ -190,7 +215,7 @@ def git_commit():
 def main():
     args = parse_args()
     if args.tag is None:
-        args.tag = f"stream_{args.obs}"
+        args.tag = f"stream_{args.control}_{args.obs}"
 
     run_dir = os.path.join(
         args.output_root,
@@ -199,7 +224,7 @@ def main():
     os.makedirs(run_dir, exist_ok=True)
     os.makedirs(os.path.join(run_dir, "monitor"), exist_ok=True)
 
-    env_class = env_class_for(args.obs)
+    env_class = env_class_for(args.obs, args.control)
     env_kwargs = env_kwargs_for(args)
     train_env_kwargs = dict(env_kwargs, randomize=args.randomize)
     eval_env_kwargs = dict(env_kwargs, randomize=False)

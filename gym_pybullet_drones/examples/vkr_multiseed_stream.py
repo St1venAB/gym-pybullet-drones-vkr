@@ -39,6 +39,7 @@ def run_train(args):
 def common_args(seed, args):
     return [
         "--obs", args.obs,
+        "--control", args.control,
         "--n-envs", str(args.n_envs),
         "--rpm-range", "0.25",
         "--reward-mode", "expanded",
@@ -57,6 +58,7 @@ def common_args(seed, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--obs", choices=["kin", "perception", "vision"], default="kin")
+    parser.add_argument("--control", choices=["rpm", "pid"], default="rpm")
     parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3, 4, 5])
     parser.add_argument("--timesteps", type=int, default=500000)
     parser.add_argument("--n-envs", type=int, default=8)
@@ -68,7 +70,7 @@ def main():
     parser.add_argument("--skip-existing", action="store_true")
     args = parser.parse_args()
 
-    tag = f"stream_{args.obs}"
+    tag = f"stream_{args.control}_{args.obs}"
     results = []
     for seed in args.seeds:
         run_tag = f"{tag}_s{seed}"
@@ -111,7 +113,7 @@ def main():
             "max": float(np.nanmax(values)),
         }
 
-    out_name = f"stream_{args.obs}_multiseed_summary"
+    out_name = f"stream_{args.control}_{args.obs}_multiseed_summary"
     json_path = os.path.join(args.output_root, out_name + ".json")
     csv_path = os.path.join(args.output_root, out_name + ".csv")
     os.makedirs(args.output_root, exist_ok=True)
