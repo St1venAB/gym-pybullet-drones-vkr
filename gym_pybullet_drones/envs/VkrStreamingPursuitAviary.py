@@ -2,8 +2,10 @@
 
 The drone follows a target that moves along an endless corridor.  The world is
 generated in 5 m chunks ahead of the drone: old chunks are removed, new ones
-with obstacle patterns are created.  The target follows the centres of the
-gates, so it is always reachable and the drone has to keep moving forward.
+with obstacle patterns are created.  There are three obstacle families: narrow
+lateral gates, vertical gates with openings shifted above/below the target
+altitude, and solid walls with an offset circular window that demands a
+simultaneous lateral and vertical detour.
 
 This environment is the *privileged* (teacher) version: observations contain
 kinematic state, the target offset in the drone frame and a 15-ray lidar fan.
@@ -52,6 +54,13 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         maneuver_scale: float = 1.0,
         speed_variation: float = 0.20,
         reverse_prob: float = 0.35,
+        lateral_gap_half: float = 0.60,
+        slalom_gap_half: float = 0.65,
+        vertical_gap_half: float = 0.42,
+        vertical_gap_offset: float = 0.58,
+        portal_radius: float = 0.50,
+        portal_offset_y: float = 1.20,
+        portal_offset_z: float = 0.60,
         endless: bool = False,
         capture_radius: float = 0.30,
         capture_steps: int = 8,
@@ -73,6 +82,13 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         self.MANEUVER_SCALE = float(maneuver_scale)
         self.SPEED_VARIATION = float(speed_variation)
         self.REVERSE_PROB = float(reverse_prob)
+        self.LATERAL_GAP_HALF = float(lateral_gap_half)
+        self.SLALOM_GAP_HALF = float(slalom_gap_half)
+        self.VERTICAL_GAP_HALF = float(vertical_gap_half)
+        self.VERTICAL_GAP_OFFSET = float(vertical_gap_offset)
+        self.PORTAL_RADIUS = float(portal_radius)
+        self.PORTAL_OFFSET_Y = float(portal_offset_y)
+        self.PORTAL_OFFSET_Z = float(portal_offset_z)
         self.ENDLESS = bool(endless)
         self.CAPTURE_RADIUS = float(capture_radius)
         self.CAPTURE_STEPS = int(capture_steps)
@@ -152,7 +168,7 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         x0 = float(index * self.CHUNK_LEN)
         x1 = x0 + self.CHUNK_LEN
 
-        cycle = ("left", "right", "over", "under", "slalom")
+        cycle = ("left", "right", "over", "under", "slalom", "portal")
         pattern = "start" if index == 0 else cycle[(index - 1) % len(cycle)]
 
         if index == 0:
@@ -173,6 +189,17 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                 if abs(gate_y - prev_y) < 0.7:
                     gate_y = float(np.clip(prev_y - side * lateral, -2.2, 2.2))
                 gate_z = float(np.clip(prev_z + rng.uniform(-0.12, 0.12), 0.8, 1.7))
+            elif pattern == "portal":
+                # The circular window is shifted both sideways and vertically,
+                # so the target gate itself moves in both axes as well.
+                side_y = -1.0 if prev_y >= 0.0 else 1.0
+                side_z = -1.0 if prev_z >= 1.4 else 1.0
+                gate_y = float(np.clip(prev_y + side_y * lateral, -2.2, 2.2))
+                if abs(gate_y - prev_y) < 0.7:
+                    gate_y = float(np.clip(prev_y - side_y * lateral, -2.2, 2.2))
+                gate_z = float(np.clip(prev_z + side_z * vertical * 0.9, 0.8, 2.0))
+                if abs(gate_z - prev_z) < 0.4:
+                    gate_z = float(np.clip(prev_z - side_z * vertical * 0.9, 0.8, 2.0))
             else:
                 z_side = 1.0 if pattern == "over" else -1.0
                 gate_z = float(np.clip(prev_z + z_side * vertical, 0.75, 2.2))
@@ -192,6 +219,7 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
             thick = 0.18
             lateral_color = [0.9, 0.45, 0.12, 1.0]
             vertical_color = [0.2, 0.65, 0.85, 1.0]
+            portal_color = [0.62, 0.28, 0.82, 1.0]
 
             def add_box(cx, cy, cz, hx, hy, hz, color):
                 if hy <= 0.03 or hz <= 0.03:
@@ -224,22 +252,78 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                             thick / 2.0, (hi - lo) / 2.0, self.CEIL / 2.0,
                             lateral_color)
 
-            def add_vertical_gate(x, gap_z, gap_half):
+            def add_vertical_gate_dual(x, gap_z, offset, gap_half):
                 z_min, z_max = 0.0, self.CEIL
-                lo, hi = z_min, gap_z - gap_half
-                if hi - lo > 0.05:
-                    add_box(x, 0.0, (lo + hi) / 2.0,
-                            thick / 2.0, self.CORRIDOR_HALF, (hi - lo) / 2.0,
-                            vertical_color)
-                lo, hi = gap_z + gap_half, z_max
-                if hi - lo > 0.05:
-                    add_box(x, 0.0, (lo + hi) / 2.0,
-                            thick / 2.0, self.CORRIDOR_HALF, (hi - lo) / 2.0,
-                            vertical_color)
+                margin = 0.10
+                low_center = gap_half + margin
+                high_center = z_max - gap_half - margin
+                if high_center <= low_center:
+                    return []
+                lower = float(np.clip(gap_z - offset, low_center, high_center))
+                upper = float(np.clip(gap_z + offset, low_center, high_center))
+                if upper - lower >= 2.0 * gap_half + margin:
+                    openings = [lower, upper]
+                else:
+                    # Near the floor/ceiling only one offset can stay valid.
+                    openings = [
+                        lower if abs(lower - gap_z) >= abs(upper - gap_z) else upper
+                    ]
+                openings = sorted(openings)
+                cursor = z_min
+                for center in openings:
+                    lo = center - gap_half
+                    hi = center + gap_half
+                    if lo - cursor > 0.05:
+                        add_box(x, 0.0, (cursor + lo) / 2.0,
+                                thick / 2.0, self.CORRIDOR_HALF,
+                                (lo - cursor) / 2.0, vertical_color)
+                    cursor = hi
+                if z_max - cursor > 0.05:
+                    add_box(x, 0.0, (cursor + z_max) / 2.0,
+                            thick / 2.0, self.CORRIDOR_HALF,
+                            (z_max - cursor) / 2.0, vertical_color)
+                return openings
+
+            def add_portal_gate(x, gap_y, gap_z, offset_y, offset_z, radius):
+                y_side = -1.0 if gap_y >= 0.0 else 1.0
+                z_side = -1.0 if gap_z >= 1.4 else 1.0
+                cy = float(np.clip(
+                    gap_y + y_side * offset_y,
+                    -self.CORRIDOR_HALF + radius + 0.15,
+                    self.CORRIDOR_HALF - radius - 0.15,
+                ))
+                cz = float(np.clip(
+                    gap_z + z_side * offset_z,
+                    radius + 0.12,
+                    self.CEIL - radius - 0.12,
+                ))
+                n_strips = 48
+                dy = 2.0 * self.CORRIDOR_HALF / n_strips
+                hy = dy / 2.0 + 0.002
+                for i in range(n_strips):
+                    strip_y = -self.CORRIDOR_HALF + (i + 0.5) * dy
+                    d = strip_y - cy
+                    if abs(d) < radius:
+                        half_gap = float(np.sqrt(max(radius ** 2 - d ** 2, 0.0)))
+                        lo = max(0.0, cz - half_gap)
+                        hi = min(self.CEIL, cz + half_gap)
+                    else:
+                        lo, hi = 0.0, self.CEIL
+                    if lo > 0.05:
+                        add_box(x, strip_y, lo / 2.0,
+                                thick / 2.0, hy, lo / 2.0, portal_color)
+                    if self.CEIL - hi > 0.05:
+                        add_box(x, strip_y, (hi + self.CEIL) / 2.0,
+                                thick / 2.0, hy, (self.CEIL - hi) / 2.0,
+                                portal_color)
+                return cy, cz
 
             if pattern in ("left", "right", "slalom"):
                 xs = (x0 + 2.0, x0 + 3.8) if pattern == "slalom" else (x0 + 3.8,)
-                gap_half = 0.9 if pattern == "slalom" else 0.85
+                gap_half = (
+                    self.SLALOM_GAP_HALF if pattern == "slalom"
+                    else self.LATERAL_GAP_HALF
+                )
                 for xp in xs:
                     gap_y, gap_z = self._target_route_at(xp)
                     add_lateral_gate(xp, gap_y, gap_half)
@@ -249,17 +333,43 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                         "x": float(xp),
                         "gap_y": float(gap_y),
                         "gap_z": float(gap_z),
+                        "gap_half": float(gap_half),
                     })
-            else:
+            elif pattern in ("over", "under"):
                 xp = x0 + 3.8
                 gap_y, gap_z = self._target_route_at(xp)
-                add_vertical_gate(xp, gap_z, 0.72)
+                openings = add_vertical_gate_dual(
+                    xp, gap_z,
+                    self.VERTICAL_GAP_OFFSET,
+                    self.VERTICAL_GAP_HALF,
+                )
                 self.obstacle_specs.append({
                     "chunk": index,
                     "pattern": pattern,
                     "x": float(xp),
                     "gap_y": float(gap_y),
                     "gap_z": float(gap_z),
+                    "gap_half": float(self.VERTICAL_GAP_HALF),
+                    "openings_z": [float(z) for z in openings],
+                })
+            elif pattern == "portal":
+                xp = x0 + 3.8
+                gap_y, gap_z = self._target_route_at(xp)
+                hole_y, hole_z = add_portal_gate(
+                    xp, gap_y, gap_z,
+                    self.PORTAL_OFFSET_Y,
+                    self.PORTAL_OFFSET_Z,
+                    self.PORTAL_RADIUS,
+                )
+                self.obstacle_specs.append({
+                    "chunk": index,
+                    "pattern": pattern,
+                    "x": float(xp),
+                    "gap_y": float(gap_y),
+                    "gap_z": float(gap_z),
+                    "hole_y": float(hole_y),
+                    "hole_z": float(hole_z),
+                    "hole_radius": float(self.PORTAL_RADIUS),
                 })
 
         chunk = {
@@ -681,6 +791,13 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         info["cfg_n_rays"] = self.N_RAYS
         info["cfg_maneuver_scale"] = self.MANEUVER_SCALE
         info["cfg_speed_variation"] = self.SPEED_VARIATION
+        info["cfg_lateral_gap_half"] = self.LATERAL_GAP_HALF
+        info["cfg_slalom_gap_half"] = self.SLALOM_GAP_HALF
+        info["cfg_vertical_gap_half"] = self.VERTICAL_GAP_HALF
+        info["cfg_vertical_gap_offset"] = self.VERTICAL_GAP_OFFSET
+        info["cfg_portal_radius"] = self.PORTAL_RADIUS
+        info["cfg_portal_offset_y"] = self.PORTAL_OFFSET_Y
+        info["cfg_portal_offset_z"] = self.PORTAL_OFFSET_Z
         info["cfg_target_direction"] = float(self._target_dir)
         info["cfg_endless"] = float(self.ENDLESS)
         return info

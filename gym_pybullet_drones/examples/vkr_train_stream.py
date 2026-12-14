@@ -160,6 +160,13 @@ def parse_args():
     parser.add_argument("--maneuver-scale", type=float, default=1.0)
     parser.add_argument("--speed-variation", type=float, default=0.20)
     parser.add_argument("--reverse-prob", type=float, default=0.35)
+    parser.add_argument("--lateral-gap-half", type=float, default=0.60)
+    parser.add_argument("--slalom-gap-half", type=float, default=0.65)
+    parser.add_argument("--vertical-gap-half", type=float, default=0.42)
+    parser.add_argument("--vertical-gap-offset", type=float, default=0.58)
+    parser.add_argument("--portal-radius", type=float, default=0.50)
+    parser.add_argument("--portal-offset-y", type=float, default=1.20)
+    parser.add_argument("--portal-offset-z", type=float, default=0.60)
     return parser.parse_args()
 
 
@@ -197,6 +204,13 @@ def env_kwargs_for(args):
         maneuver_scale=args.maneuver_scale,
         speed_variation=args.speed_variation,
         reverse_prob=args.reverse_prob,
+        lateral_gap_half=args.lateral_gap_half,
+        slalom_gap_half=args.slalom_gap_half,
+        vertical_gap_half=args.vertical_gap_half,
+        vertical_gap_offset=args.vertical_gap_offset,
+        portal_radius=args.portal_radius,
+        portal_offset_y=args.portal_offset_y,
+        portal_offset_z=args.portal_offset_z,
     )
     if args.obs in ("perception", "vision"):
         kwargs.update(img_res=[128, 96], img_frame_per_sec=15, cam_fov=75.0)

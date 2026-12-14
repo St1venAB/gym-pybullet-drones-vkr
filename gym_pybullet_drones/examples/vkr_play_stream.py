@@ -35,6 +35,13 @@ def env_for(obs, args):
         maneuver_scale=args.maneuver_scale,
         speed_variation=args.speed_variation,
         reverse_prob=args.reverse_prob,
+        lateral_gap_half=args.lateral_gap_half,
+        slalom_gap_half=args.slalom_gap_half,
+        vertical_gap_half=args.vertical_gap_half,
+        vertical_gap_offset=args.vertical_gap_offset,
+        portal_radius=args.portal_radius,
+        portal_offset_y=args.portal_offset_y,
+        portal_offset_z=args.portal_offset_z,
         endless=args.continuous,
     )
     if args.control == "pid":
@@ -246,6 +253,13 @@ def main():
     parser.add_argument("--maneuver-scale", type=float, default=1.0)
     parser.add_argument("--speed-variation", type=float, default=0.20)
     parser.add_argument("--reverse-prob", type=float, default=0.35)
+    parser.add_argument("--lateral-gap-half", type=float, default=0.60)
+    parser.add_argument("--slalom-gap-half", type=float, default=0.65)
+    parser.add_argument("--vertical-gap-half", type=float, default=0.42)
+    parser.add_argument("--vertical-gap-offset", type=float, default=0.58)
+    parser.add_argument("--portal-radius", type=float, default=0.50)
+    parser.add_argument("--portal-offset-y", type=float, default=1.20)
+    parser.add_argument("--portal-offset-z", type=float, default=0.60)
     parser.add_argument("--continuous", action="store_true",
                         help="Fly one uninterrupted flight instead of separate resets")
     parser.add_argument("--duration-sec", type=float, default=60.0)

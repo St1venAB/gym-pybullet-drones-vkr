@@ -54,6 +54,13 @@ def common_args(seed, args):
         "--maneuver-scale", str(args.maneuver_scale),
         "--speed-variation", str(args.speed_variation),
         "--reverse-prob", str(args.reverse_prob),
+        "--lateral-gap-half", str(args.lateral_gap_half),
+        "--slalom-gap-half", str(args.slalom_gap_half),
+        "--vertical-gap-half", str(args.vertical_gap_half),
+        "--vertical-gap-offset", str(args.vertical_gap_offset),
+        "--portal-radius", str(args.portal_radius),
+        "--portal-offset-y", str(args.portal_offset_y),
+        "--portal-offset-z", str(args.portal_offset_z),
         "--timesteps", str(args.timesteps),
     ]
 
@@ -73,6 +80,13 @@ def main():
     parser.add_argument("--maneuver-scale", type=float, default=1.0)
     parser.add_argument("--speed-variation", type=float, default=0.20)
     parser.add_argument("--reverse-prob", type=float, default=0.35)
+    parser.add_argument("--lateral-gap-half", type=float, default=0.60)
+    parser.add_argument("--slalom-gap-half", type=float, default=0.65)
+    parser.add_argument("--vertical-gap-half", type=float, default=0.42)
+    parser.add_argument("--vertical-gap-offset", type=float, default=0.58)
+    parser.add_argument("--portal-radius", type=float, default=0.50)
+    parser.add_argument("--portal-offset-y", type=float, default=1.20)
+    parser.add_argument("--portal-offset-z", type=float, default=0.60)
     parser.add_argument("--skip-existing", action="store_true")
     args = parser.parse_args()
 
