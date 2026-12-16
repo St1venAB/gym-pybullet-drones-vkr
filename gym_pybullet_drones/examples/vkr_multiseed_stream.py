@@ -22,6 +22,8 @@ SUMMARY_KEYS = (
     "success_rate", "mean_min_distance", "mean_captured_rate",
     "mean_collision_rate", "mean_lost_rate", "mean_reward",
     "mean_reward_default", "mean_reward_nir", "mean_rms_pos_error",
+    "mean_target_visible", "mean_target_distance_err", "mean_target_confidence",
+    "mean_fov_center_error",
 )
 
 
@@ -61,6 +63,7 @@ def common_args(seed, args):
         "--portal-radius", str(args.portal_radius),
         "--portal-offset-y", str(args.portal_offset_y),
         "--portal-offset-z", str(args.portal_offset_z),
+        "--target-distance-ref", str(args.target_distance_ref),
         "--timesteps", str(args.timesteps),
     ]
 
@@ -87,6 +90,7 @@ def main():
     parser.add_argument("--portal-radius", type=float, default=0.50)
     parser.add_argument("--portal-offset-y", type=float, default=1.20)
     parser.add_argument("--portal-offset-z", type=float, default=0.60)
+    parser.add_argument("--target-distance-ref", type=float, default=2.5)
     parser.add_argument("--skip-existing", action="store_true")
     args = parser.parse_args()
 
