@@ -16,6 +16,7 @@ import numpy as np
 from gym_pybullet_drones.envs.VkrPerceptionPursuitAviary import VkrPerceptionPursuitAviary
 from gym_pybullet_drones.envs.VkrStreamingPursuitAviary import VkrStreamingPursuitAviary
 from gym_pybullet_drones.envs.VkrVisionPursuitAviary import VkrVisionPursuitAviary
+from gym_pybullet_drones.envs.VkrPerceptionPursuitAviary import VkrPerceptionPursuitAviary
 from gym_pybullet_drones.utils.enums import ActionType
 
 
@@ -115,3 +116,7 @@ class VkrPidPerceptionPursuitAviary(VkrPidGuidedMixin, VkrPerceptionPursuitAviar
 
 class VkrPidVisionPursuitAviary(VkrPidGuidedMixin, VkrVisionPursuitAviary):
     """End-to-end RGB PID-guided pursuit environment (Dict observation)."""
+
+
+class VkrPidPerceptionPursuitAviary(VkrPidGuidedMixin, VkrPerceptionPursuitAviary):
+    """Hybrid CV+RL PID-guided pursuit: detects red target, holds distance/FOV."""

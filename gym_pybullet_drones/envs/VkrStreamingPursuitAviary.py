@@ -201,10 +201,17 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                 if abs(gate_z - prev_z) < 0.4:
                     gate_z = float(np.clip(prev_z - side_z * vertical * 0.9, 0.8, 2.0))
             else:
-                z_side = 1.0 if pattern == "over" else -1.0
-                gate_z = float(np.clip(prev_z + z_side * vertical, 0.75, 2.2))
-                if abs(gate_z - prev_z) < 0.4:
-                    gate_z = float(np.clip(prev_z - z_side * vertical, 0.75, 2.2))
+                # Two openings: one clearly above and one clearly below the current
+                # flight level. The target takes one of them, forcing a real vertical
+                # detour (not flying straight at nominal height).
+                base = float(np.clip(prev_z, 1.1, 1.7))
+                z_up = float(np.clip(base + self.VERTICAL_GAP_OFFSET, 0.75, 2.25))
+                z_down = float(np.clip(base - self.VERTICAL_GAP_OFFSET, 0.75, 2.25))
+                min_sep = 2.0 * self.VERTICAL_GAP_HALF + 0.25
+                if z_up - z_down < min_sep:
+                    z_up = float(np.clip(base + min_sep / 2.0, 0.75, 2.25))
+                    z_down = float(np.clip(base - min_sep / 2.0, 0.75, 2.25))
+                gate_z = z_up if pattern == "over" else z_down
                 gate_y = float(np.clip(prev_y + rng.uniform(-0.35, 0.35), -2.2, 2.2))
 
         self._gates[index] = (gate_y, gate_z)
@@ -252,22 +259,28 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                             thick / 2.0, (hi - lo) / 2.0, self.CEIL / 2.0,
                             lateral_color)
 
-            def add_vertical_gate_dual(x, gap_z, offset, gap_half):
+            def add_vertical_gate_dual(x, gap_z, gap_half):
+                """Two openings: one at the target route, one on the opposite side."""
                 z_min, z_max = 0.0, self.CEIL
                 margin = 0.10
                 low_center = gap_half + margin
                 high_center = z_max - gap_half - margin
                 if high_center <= low_center:
-                    return []
-                lower = float(np.clip(gap_z - offset, low_center, high_center))
-                upper = float(np.clip(gap_z + offset, low_center, high_center))
-                if upper - lower >= 2.0 * gap_half + margin:
-                    openings = [lower, upper]
-                else:
-                    # Near the floor/ceiling only one offset can stay valid.
-                    openings = [
-                        lower if abs(lower - gap_z) >= abs(upper - gap_z) else upper
-                    ]
+                    return [float(np.clip(gap_z, z_min + gap_half, z_max - gap_half))]
+                # Primary opening is exactly where the target flies.
+                primary = float(np.clip(gap_z, low_center, high_center))
+                min_sep = 2.0 * gap_half + margin
+                # Secondary opening is on the opposite side (high/low alternative).
+                desired_sep = max(self.VERTICAL_GAP_OFFSET, min_sep)
+                alt = primary - desired_sep if primary >= 1.4 else primary + desired_sep
+                if alt < low_center:
+                    alt = primary + desired_sep
+                if alt > high_center:
+                    alt = primary - desired_sep
+                alt = float(np.clip(alt, low_center, high_center))
+                openings = [primary]
+                if abs(alt - primary) >= min_sep:
+                    openings.append(alt)
                 openings = sorted(openings)
                 cursor = z_min
                 for center in openings:
@@ -284,16 +297,16 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                             (z_max - cursor) / 2.0, vertical_color)
                 return openings
 
-            def add_portal_gate(x, gap_y, gap_z, offset_y, offset_z, radius):
-                y_side = -1.0 if gap_y >= 0.0 else 1.0
-                z_side = -1.0 if gap_z >= 1.4 else 1.0
+            def add_portal_gate(x, gap_y, gap_z, radius):
+                # Hole center is on the target route (which is already offset in
+                # both Y and Z for portal chunks). No extra offset here.
                 cy = float(np.clip(
-                    gap_y + y_side * offset_y,
+                    gap_y,
                     -self.CORRIDOR_HALF + radius + 0.15,
                     self.CORRIDOR_HALF - radius - 0.15,
                 ))
                 cz = float(np.clip(
-                    gap_z + z_side * offset_z,
+                    gap_z,
                     radius + 0.12,
                     self.CEIL - radius - 0.12,
                 ))
@@ -338,11 +351,7 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
             elif pattern in ("over", "under"):
                 xp = x0 + 3.8
                 gap_y, gap_z = self._target_route_at(xp)
-                openings = add_vertical_gate_dual(
-                    xp, gap_z,
-                    self.VERTICAL_GAP_OFFSET,
-                    self.VERTICAL_GAP_HALF,
-                )
+                openings = add_vertical_gate_dual(xp, gap_z, self.VERTICAL_GAP_HALF)
                 self.obstacle_specs.append({
                     "chunk": index,
                     "pattern": pattern,
@@ -355,12 +364,7 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
             elif pattern == "portal":
                 xp = x0 + 3.8
                 gap_y, gap_z = self._target_route_at(xp)
-                hole_y, hole_z = add_portal_gate(
-                    xp, gap_y, gap_z,
-                    self.PORTAL_OFFSET_Y,
-                    self.PORTAL_OFFSET_Z,
-                    self.PORTAL_RADIUS,
-                )
+                hole_y, hole_z = add_portal_gate(xp, gap_y, gap_z, self.PORTAL_RADIUS)
                 self.obstacle_specs.append({
                     "chunk": index,
                     "pattern": pattern,
@@ -622,12 +626,13 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
     ########################################################################
 
     def _isFailure(self, state):
+        # Tilt limits are diagnostic safety bounds, not crash/collision.  During
+        # aggressive obstacle clearance a large pitch/roll can be recoverable;
+        # only geometric out-of-bounds is treated as a hard terminal failure.
         return bool(
             abs(state[1]) > self.CORRIDOR_HALF + 0.5
             or state[2] > self.CEIL
             or state[2] < 0.05
-            or abs(state[7]) > 0.8
-            or abs(state[8]) > 0.8
         )
 
     def _checkCollision(self):
@@ -641,6 +646,42 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
             if int(contact[2]) in obstacles:
                 return True
         return False
+
+    def _gate_proximity_error(self, pos):
+        """Weighted distance from the nearest safe aperture of nearby gates."""
+        total = 0.0
+        window = 1.2
+        for spec in self.obstacle_specs:
+            dx = abs(float(pos[0]) - float(spec["x"]))
+            if dx >= window:
+                continue
+            weight = 1.0 - dx / window
+            pattern = spec["pattern"]
+            if pattern in ("left", "right", "slalom"):
+                half = float(spec.get("gap_half", self.LATERAL_GAP_HALF))
+                err = max(0.0, abs(float(pos[1]) - float(spec["gap_y"])) - 0.6 * half)
+            elif pattern in ("over", "under"):
+                half = float(spec.get("gap_half", self.VERTICAL_GAP_HALF))
+                openings = spec.get("openings_z", [])
+                if not openings:
+                    continue
+                err = min(
+                    max(0.0, abs(float(pos[2]) - float(z)) - 0.6 * half)
+                    for z in openings
+                )
+            elif pattern == "portal":
+                radius = float(spec.get("hole_radius", self.PORTAL_RADIUS))
+                err = max(
+                    0.0,
+                    float(np.hypot(
+                        float(pos[1]) - float(spec["hole_y"]),
+                        float(pos[2]) - float(spec["hole_z"]),
+                    )) - 0.6 * radius,
+                )
+            else:
+                continue
+            total += weight * float(err)
+        return float(total)
 
     def _computeReward(self):
         state = self._getDroneStateVector(0)
@@ -701,6 +742,9 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         if min_ray < 1.0:
             r_clearance = -2.0 * float(np.exp(-min_ray / 0.4))
 
+        gate_err = self._gate_proximity_error(pos)
+        r_gate = -1.2 * float(gate_err)
+
         r_obstacle = -20.0 if self.collided else 0.0
         r_capture = 10.0 if (self.captured and not self._capture_rewarded) else 0.0
         if r_capture > 0.0:
@@ -711,7 +755,7 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         r_expanded = (
             r_pos + r_precision + r_vel + r_att + r_yaw + r_energy
             + r_progress + r_approach + r_forward + r_alt
-            + r_clearance + r_obstacle + r_capture + r_lost + r_failure
+            + r_clearance + r_gate + r_obstacle + r_capture + r_lost + r_failure
         )
 
         r_default = float(max(0.0, 2.0 - distance ** 4))
@@ -737,6 +781,7 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                 "forward": r_forward,
                 "alt": r_alt,
                 "clearance": r_clearance,
+                "gate": r_gate,
                 "obstacle": r_obstacle,
                 "capture": r_capture,
                 "lost": r_lost,

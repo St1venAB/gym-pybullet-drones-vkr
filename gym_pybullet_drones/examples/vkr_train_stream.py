@@ -35,8 +35,16 @@ METRIC_KEYS = [
     "reward_capture", "reward_obstacle", "reward_clearance", "reward_forward",
     "metric_pos_error", "metric_distance", "metric_min_distance", "metric_speed",
     "metric_roll", "metric_pitch", "metric_failed", "metric_collision", "metric_captured",
-    "metric_lost", "metric_min_ray",
+    "metric_lost", "metric_min_ray", "reward_gate",
+    "reward_vision", "metric_target_visible", "metric_target_ex", "metric_target_ey",
+    "metric_target_distance_est", "metric_target_distance_err", "metric_target_confidence",
 ]
+
+VISION_METRIC_KEYS = (
+    "metric_target_visible", "metric_target_ex", "metric_target_ey",
+    "metric_target_distance_est", "metric_target_distance_err",
+    "metric_target_confidence",
+)
 
 
 class RewardComponentsCallback(BaseCallback):
@@ -78,6 +86,8 @@ def evaluate_detailed(model, env, n_episodes: int, deterministic: bool = True):
         last_metrics = {}
         sum_sq_error = 0.0
         min_distance = float("inf")
+        vision_sum = {k: 0.0 for k in VISION_METRIC_KEYS}
+        vision_n = 0
         while not (terminated or truncated):
             action, _ = model.predict(obs, deterministic=deterministic)
             obs, reward, terminated, truncated, info = env.step(action)
@@ -92,12 +102,20 @@ def evaluate_detailed(model, env, n_episodes: int, deterministic: bool = True):
                 sum_sq_error += last_metrics["metric_pos_error"] ** 2
             if "metric_distance" in last_metrics:
                 min_distance = min(min_distance, last_metrics["metric_distance"])
+            if any(k in info for k in VISION_METRIC_KEYS):
+                vision_n += 1
+                for key in VISION_METRIC_KEYS:
+                    vision_sum[key] += float(info.get(key, 0.0))
         pos_error = last_metrics.get("metric_pos_error", float("inf"))
         rms_pos_error = float(np.sqrt(sum_sq_error / max(length, 1)))
         failed = bool(last_metrics.get("metric_failed", 1.0))
         captured = bool(last_metrics.get("metric_captured", 0.0))
         collision = bool(last_metrics.get("metric_collision", 0.0))
         success = captured and not failed and not collision
+        metric_row = {k: float(last_metrics.get(k, np.nan))
+                      for k in METRIC_KEYS if k.startswith("metric_")}
+        if vision_n:
+            metric_row.update({k: vision_sum[k] / vision_n for k in VISION_METRIC_KEYS})
         rows.append({
             "episode": episode,
             "reward": total_reward,
@@ -109,6 +127,7 @@ def evaluate_detailed(model, env, n_episodes: int, deterministic: bool = True):
             "collision": int(collision),
             "rms_pos_error": rms_pos_error,
             "lost": int(bool(last_metrics.get("metric_lost", 0.0))),
+            **metric_row,
             **components,
         })
     return rows
@@ -167,6 +186,8 @@ def parse_args():
     parser.add_argument("--portal-radius", type=float, default=0.50)
     parser.add_argument("--portal-offset-y", type=float, default=1.20)
     parser.add_argument("--portal-offset-z", type=float, default=0.60)
+    parser.add_argument("--target-distance-ref", type=float, default=2.5,
+                        help="Desired camera-estimated distance to the red target (m)")
     return parser.parse_args()
 
 
@@ -212,6 +233,8 @@ def env_kwargs_for(args):
         portal_offset_y=args.portal_offset_y,
         portal_offset_z=args.portal_offset_z,
     )
+    if args.obs == "perception":
+        kwargs.update(target_distance_ref=args.target_distance_ref)
     if args.obs in ("perception", "vision"):
         kwargs.update(img_res=[128, 96], img_frame_per_sec=15, cam_fov=75.0)
     if args.control == "pid":
@@ -350,6 +373,20 @@ def main():
         "mean_reward_nir": float(np.mean([r["reward_nir"] for r in rows])),
         "mean_reward_default": float(np.mean([r["reward_default"] for r in rows])),
     }
+    # Hybrid-CV diagnostics (present only for perception/vision observations).
+    for key, field in (
+        ("mean_target_visible", "metric_target_visible"),
+        ("mean_target_distance_err", "metric_target_distance_err"),
+        ("mean_target_confidence", "metric_target_confidence"),
+        ("mean_fov_center_error", "metric_target_ex"),
+    ):
+        values = np.asarray([r.get(field, np.nan) for r in rows], dtype=float)
+        if np.all(np.isnan(values)):
+            continue
+        if key == "mean_fov_center_error":
+            ey = np.asarray([r.get("metric_target_ey", np.nan) for r in rows], dtype=float)
+            values = values ** 2 + ey ** 2
+        summary[key] = float(np.nanmean(values))
     with open(os.path.join(run_dir, "summary.json"), "w", encoding="utf-8") as f:
         json.dump(summary, f, indent=2, ensure_ascii=False)
     print("[VKR] Summary:", json.dumps(summary, indent=2))

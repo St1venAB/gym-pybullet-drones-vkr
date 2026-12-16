@@ -44,6 +44,8 @@ def env_for(obs, args):
         portal_offset_z=args.portal_offset_z,
         endless=args.continuous,
     )
+    if obs == "perception":
+        kwargs.update(target_distance_ref=args.target_distance_ref)
     if args.control == "pid":
         if obs == "perception":
             return VkrPidPerceptionPursuitAviary(**kwargs)
@@ -155,7 +157,7 @@ def run_continuous(env, model, output_dir, duration, real_time):
         obs, reward, terminated, truncated, info = env.step(action)
         state = env._getDroneStateVector(0)
         target = np.asarray(env.target_pos, dtype=float)
-        rows.append({
+        row = {
             "time": step / env.CTRL_FREQ,
             "x": float(state[0]), "y": float(state[1]), "z": float(state[2]),
             "target_x": float(target[0]), "target_y": float(target[1]), "target_z": float(target[2]),
@@ -168,7 +170,12 @@ def run_continuous(env, model, output_dir, duration, real_time):
             "collision": float(info.get("metric_collision", 0.0)),
             "lost": float(info.get("metric_lost", 0.0)),
             "reward": float(reward),
-        })
+        }
+        for k in ("metric_target_visible", "metric_target_ex", "metric_target_ey",
+                  "metric_target_distance_est", "metric_target_distance_err", "metric_target_confidence"):
+            if k in info:
+                row[k.replace("metric_", "")] = float(info[k])
+        rows.append(row)
         total_reward += float(reward)
         if env.GUI:
             yaw = float(state[9])
@@ -263,6 +270,7 @@ def main():
     parser.add_argument("--continuous", action="store_true",
                         help="Fly one uninterrupted flight instead of separate resets")
     parser.add_argument("--duration-sec", type=float, default=60.0)
+    parser.add_argument("--target-distance-ref", type=float, default=2.5)
     args = parser.parse_args()
 
     os.makedirs(args.output, exist_ok=True)
