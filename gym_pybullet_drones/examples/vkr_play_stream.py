@@ -21,6 +21,7 @@ from gym_pybullet_drones.envs.VkrPidStreamingPursuitAviary import (
     VkrPidVisionPursuitAviary,
 )
 from gym_pybullet_drones.utils.utils import sync
+from gym_pybullet_drones.examples.vkr_distill import PerceptionStudent
 
 
 def env_for(obs, args):
@@ -274,7 +275,10 @@ def main():
     args = parser.parse_args()
 
     os.makedirs(args.output, exist_ok=True)
-    model = PPO.load(args.model)
+    if str(args.model).lower().endswith('.pt'):
+        model = PerceptionStudent(args.model, device='cpu')
+    else:
+        model = PPO.load(args.model)
     env = env_for(args.obs, args)
     if args.continuous:
         print(f"[VKR] Loaded {args.model}; one continuous {args.duration_sec:.1f} s flight.")
