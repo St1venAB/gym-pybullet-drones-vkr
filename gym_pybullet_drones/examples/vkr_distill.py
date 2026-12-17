@@ -381,6 +381,49 @@ def cmd_bc_perception(args):
     print(f"[BC-P] saved {out}")
 
 
+def cmd_dagger_perception(args):
+    ckpt = torch.load(args.student, map_location="cpu")
+    student = PerceptionStudentNet(
+        obs_dim=int(ckpt.get("obs_dim", 37)),
+        action_dim=int(ckpt.get("action_dim", 4)),
+        hidden=tuple(ckpt.get("hidden", (256, 256))),
+    )
+    student.load_state_dict(ckpt["state_dict"])
+    device = torch.device("cuda" if torch.cuda.is_available() and args.device != "cpu" else "cpu")
+    student.to(device).eval()
+    teacher = PPO.load(args.teacher, device="cpu")
+    kwargs = perception_scene_kwargs(args)
+    obs_buf, act_buf = [], []
+    ep = 0
+    total = 0
+    teacher_env, student_env = make_perception_envs(args.seed + ep, kwargs, args.control,
+                                                    target_distance_ref=getattr(args, "target_distance_ref", 2.5))
+    obs_t, _ = teacher_env.reset(seed=args.seed + ep)
+    obs_s, _ = student_env.reset(seed=args.seed + ep)
+    while total < args.steps:
+        with torch.no_grad():
+            x = torch.from_numpy(np.asarray(obs_s, dtype=np.float32).reshape(1, -1)).to(device)
+            student_action = student(x).cpu().numpy().reshape(1, 4)
+        teacher_action, _ = teacher.predict(obs_t, deterministic=True)
+        teacher_action = np.asarray(teacher_action, dtype=np.float32).reshape(1, 4)
+        obs_buf.append(np.asarray(obs_s, dtype=np.float32).reshape(-1))
+        act_buf.append(teacher_action.reshape(4))
+        obs_t, _, term_t, trunc_t, _ = teacher_env.step(student_action)
+        obs_s, _, term_s, trunc_s, _ = student_env.step(student_action)
+        total += 1
+        if term_t or trunc_t or term_s or trunc_s:
+            ep += 1
+            teacher_env.close(); student_env.close()
+            teacher_env, student_env = make_perception_envs(args.seed + ep, kwargs, args.control,
+                                                            target_distance_ref=getattr(args, "target_distance_ref", 2.5))
+            obs_t, _ = teacher_env.reset(seed=args.seed + ep)
+            obs_s, _ = student_env.reset(seed=args.seed + ep)
+    teacher_env.close(); student_env.close()
+    out_dir = Path(args.output); out_dir.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(out_dir / "dagger_shard.npz", obs=np.stack(obs_buf), actions=np.stack(act_buf))
+    print(f"[DAGGER-P] collected {total} labelled samples in {out_dir}")
+
+
 def parse_args():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -458,7 +501,10 @@ def main():
         cmd_collect_perception(args)
     elif args.command == "bc-perception":
         cmd_bc_perception(args)
+    elif args.command == "dagger-perception":
+        cmd_dagger_perception(args)
 
 
 if __name__ == "__main__":
     main()
+

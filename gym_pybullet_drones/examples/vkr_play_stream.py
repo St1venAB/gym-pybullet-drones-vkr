@@ -60,8 +60,8 @@ def env_for(obs, args):
     return VkrStreamingPursuitAviary(**kwargs)
 
 
-def run_episode(env, model, episode, output_dir, real_time):
-    obs, _ = env.reset()
+def run_episode(env, model, episode, output_dir, real_time, seed=None):
+    obs, _ = env.reset(seed=seed)
     rows = []
     total_reward = 0.0
     start = time.time()
@@ -146,9 +146,9 @@ def run_episode(env, model, episode, output_dir, real_time):
     return rows, success
 
 
-def run_continuous(env, model, output_dir, duration, real_time):
+def run_continuous(env, model, output_dir, duration, real_time, seed=None):
     """One uninterrupted flight with no resets and no time truncation."""
-    obs, _ = env.reset()
+    obs, _ = env.reset(seed=seed)
     rows = []
     total_reward = 0.0
     start = time.time()
@@ -272,6 +272,7 @@ def main():
                         help="Fly one uninterrupted flight instead of separate resets")
     parser.add_argument("--duration-sec", type=float, default=60.0)
     parser.add_argument("--target-distance-ref", type=float, default=2.5)
+    parser.add_argument("--seed", type=int, default=None)
     args = parser.parse_args()
 
     os.makedirs(args.output, exist_ok=True)
@@ -290,7 +291,7 @@ def main():
         if args.continuous:
             try:
                 rows, success = run_continuous(
-                    env, model, args.output, args.duration_sec, bool(args.real_time)
+                    env, model, args.output, args.duration_sec, bool(args.real_time), seed=args.seed
                 )
                 successes.append(success)
             except Exception as exc:
@@ -298,7 +299,7 @@ def main():
         else:
             for episode in range(args.episodes):
                 try:
-                    rows, success = run_episode(env, model, episode, args.output, bool(args.real_time))
+                    rows, success = run_episode(env, model, episode, args.output, bool(args.real_time), seed=(None if args.seed is None else args.seed+episode))
                 except Exception as exc:
                     print(f"[VKR] Episode {episode} interrupted: {exc}")
                     break
