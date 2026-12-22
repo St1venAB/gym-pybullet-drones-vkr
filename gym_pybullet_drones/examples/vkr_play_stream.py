@@ -60,14 +60,17 @@ def env_for(obs, args):
     return VkrStreamingPursuitAviary(**kwargs)
 
 
-def run_episode(env, model, episode, output_dir, real_time, seed=None):
+def run_episode(env, model, episode, output_dir, real_time, seed=None, teacher_model=None):
     obs, _ = env.reset(seed=seed)
     rows = []
     total_reward = 0.0
     start = time.time()
     step = 0
     while True:
-        action, _ = model.predict(obs, deterministic=True)
+        if teacher_model is not None:
+            action, _ = teacher_model.predict(_kin_obs(env), deterministic=True)
+        else:
+            action, _ = model.predict(obs, deterministic=True)
         obs, reward, terminated, truncated, info = env.step(action)
         state = env._getDroneStateVector(0)
         target = np.asarray(env.target_pos, dtype=float)
@@ -146,7 +149,30 @@ def run_episode(env, model, episode, output_dir, real_time, seed=None):
     return rows, success
 
 
-def run_continuous(env, model, output_dir, duration, real_time, seed=None):
+def _kin_obs(env):
+    """Build the 93-dim kin+ray obs for a perception env (teacher control)."""
+    import numpy as _np
+    obs12 = _np.zeros((env.NUM_DRONES, 12), dtype=_np.float32)
+    for i in range(env.NUM_DRONES):
+        obs = env._getDroneStateVector(i)
+        obs12[i, :] = _np.hstack([obs[0:3], obs[7:10], obs[10:13], obs[13:16]]).reshape(12,)
+    ret = _np.array([obs12[i, :] for i in range(env.NUM_DRONES)]).astype('float32')
+    for i in range(env.ACTION_BUFFER_SIZE - 1, -1, -1):
+        ret = _np.hstack([ret, _np.array([env.action_buffer[i][j, :] for j in range(env.NUM_DRONES)])])
+    state = env._getDroneStateVector(0)
+    pos, vel, yaw = state[0:3], state[10:13], float(state[9])
+    ret = _np.asarray(ret, dtype=_np.float32).copy()
+    ret[0, 0:2] = 0.0
+    c, s = _np.cos(-yaw), _np.sin(-yaw)
+    r_body = _np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+    offset_body = r_body @ (env.target_pos - pos)
+    rel_vel_body = r_body @ (env.target_vel - vel)
+    rays = env._compute_rays(pos, yaw)
+    extra = _np.hstack([offset_body, rel_vel_body, rays]).reshape(1, -1)
+    return _np.hstack([ret, extra]).astype(_np.float32)
+
+
+def run_continuous(env, model, output_dir, duration, real_time, seed=None, teacher_model=None):
     """One uninterrupted flight with no resets and no time truncation."""
     obs, _ = env.reset(seed=seed)
     rows = []
@@ -154,7 +180,10 @@ def run_continuous(env, model, output_dir, duration, real_time, seed=None):
     start = time.time()
     step = 0
     while (time.time() - start) < duration:
-        action, _ = model.predict(obs, deterministic=True)
+        if teacher_model is not None:
+            action, _ = teacher_model.predict(_kin_obs(env), deterministic=True)
+        else:
+            action, _ = model.predict(obs, deterministic=True)
         obs, reward, terminated, truncated, info = env.step(action)
         state = env._getDroneStateVector(0)
         target = np.asarray(env.target_pos, dtype=float)
@@ -267,12 +296,14 @@ def main():
     parser.add_argument("--vertical-gap-offset", type=float, default=0.58)
     parser.add_argument("--portal-radius", type=float, default=0.50)
     parser.add_argument("--portal-offset-y", type=float, default=1.20)
-    parser.add_argument("--portal-offset-z", type=float, default=0.60)
+    parser.add_argument("--portal-offset-z", type=float, default=0.90)
     parser.add_argument("--continuous", action="store_true",
                         help="Fly one uninterrupted flight instead of separate resets")
     parser.add_argument("--duration-sec", type=float, default=60.0)
     parser.add_argument("--target-distance-ref", type=float, default=2.5)
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--teacher-model", type=str, default=None,
+                        help="Kin teacher PPO model for control; perception env still runs CV/metrics.")
     args = parser.parse_args()
 
     os.makedirs(args.output, exist_ok=True)
@@ -280,6 +311,7 @@ def main():
         model = PerceptionStudent(args.model, device='cpu')
     else:
         model = PPO.load(args.model)
+    teacher_model = PPO.load(args.teacher_model) if args.teacher_model else None
     env = env_for(args.obs, args)
     if args.continuous:
         print(f"[VKR] Loaded {args.model}; one continuous {args.duration_sec:.1f} s flight.")
@@ -291,7 +323,8 @@ def main():
         if args.continuous:
             try:
                 rows, success = run_continuous(
-                    env, model, args.output, args.duration_sec, bool(args.real_time), seed=args.seed
+                    env, model, args.output, args.duration_sec, bool(args.real_time), seed=args.seed,
+                    teacher_model=teacher_model
                 )
                 successes.append(success)
             except Exception as exc:
@@ -299,7 +332,7 @@ def main():
         else:
             for episode in range(args.episodes):
                 try:
-                    rows, success = run_episode(env, model, episode, args.output, bool(args.real_time), seed=(None if args.seed is None else args.seed+episode))
+                    rows, success = run_episode(env, model, episode, args.output, bool(args.real_time), seed=(None if args.seed is None else args.seed+episode), teacher_model=teacher_model)
                 except Exception as exc:
                     print(f"[VKR] Episode {episode} interrupted: {exc}")
                     break

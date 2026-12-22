@@ -6,6 +6,7 @@ vector built from the onboard camera: a classical red-target detector, a
 """
 
 import numpy as np
+import pybullet as p
 from gymnasium import spaces
 
 from gym_pybullet_drones.envs.VkrStreamingPursuitAviary import VkrStreamingPursuitAviary
@@ -144,15 +145,58 @@ class VkrPerceptionPursuitAviary(VkrStreamingPursuitAviary):
         kwargs.setdefault("obs", ObservationType.RGB)
         kwargs.setdefault("img_res", [128, 96])
         kwargs.setdefault("img_frame_per_sec", 15)
-        kwargs.setdefault("cam_fov", 75.0)
+        kwargs.setdefault("cam_fov", 90.0)
         # [visible, ex, ey, size_norm, dist_norm, conf, hold_err] + depth(15) + imu(15)
         self._perception_dim = 7 + 15 + 15
         self.target_distance_ref = float(kwargs.pop("target_distance_ref", 2.5))
         super().__init__(*args, **kwargs)
-        # Keep OBS_TYPE as RGB internally so BaseRLAviary captures camera frames,
+        # Keep OBS_TYPE as RGB internally so BaseAviary captures camera frames,
         # but expose compact vector observation space.
         self._vision_obs_type = ObservationType.RGB
         self.last_detection = {}
+
+    def _getDroneImages(self, nth_drone, segmentation: bool = True):
+        """Forward-facing camera mounted on the drone front face (nose).
+
+        A gimbal-stabilized orientation (yaw-only, roll/pitch damped) is used for
+        the camera to reduce image shake from attitude oscillations, while the
+        camera position still follows the drone body.
+        """
+        if self.IMG_RES is None:
+            print("[ERROR] in VkrPerceptionPursuitAviary._getDroneImages(), remember to set self.IMG_RES")
+            exit()
+        rot_mat = np.array(p.getMatrixFromQuaternion(self.quat[nth_drone, :])).reshape(3, 3)
+        # Gimbal-stabilized camera basis: keep yaw, level roll/pitch.
+        yaw = float(self.rpy[nth_drone, 2])
+        cy, sy = np.cos(yaw), np.sin(yaw)
+        cam_rot = np.array([[cy, -sy, 0.0],
+                            [sy,  cy, 0.0],
+                            [0.0, 0.0, 1.0]], dtype=float)
+        # Front-mounted camera: at nose, looking forward (+X body/yaw axis) with slight downward tilt.
+        cam_eye = np.array(self.pos[nth_drone, :]) + rot_mat @ np.array([0.10, 0.0, 0.0])
+        target = np.array(self.pos[nth_drone, :]) + cam_rot @ np.array([10.0, 0.0, -0.20])
+        cam_up = cam_rot @ np.array([0.0, 0.0, 1.0])
+        view = p.computeViewMatrix(cameraEyePosition=cam_eye.tolist(),
+                                   cameraTargetPosition=target.tolist(),
+                                   cameraUpVector=cam_up.tolist(),
+                                   physicsClientId=self.CLIENT)
+        aspect = float(self.IMG_RES[0]) / max(1.0, float(self.IMG_RES[1]))
+        proj = p.computeProjectionMatrixFOV(fov=getattr(self, "CAM_FOV", 90.0),
+                                            aspect=aspect,
+                                            nearVal=0.05,
+                                            farVal=100.0)
+        seg_flag = p.ER_SEGMENTATION_MASK_OBJECT_AND_LINKINDEX if segmentation else p.ER_NO_SEGMENTATION_MASK
+        w, h, rgb, dep, seg = p.getCameraImage(width=self.IMG_RES[0],
+                                               height=self.IMG_RES[1],
+                                               shadow=1,
+                                               viewMatrix=view,
+                                               projectionMatrix=proj,
+                                               flags=seg_flag,
+                                               physicsClientId=self.CLIENT)
+        rgb = np.reshape(rgb, (h, w, 4))
+        dep = np.reshape(dep, (h, w))
+        seg = np.reshape(seg, (h, w))
+        return rgb, dep, seg
 
     def _observationSpace(self):
         return spaces.Box(

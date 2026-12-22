@@ -59,8 +59,8 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
         vertical_gap_half: float = 0.42,
         vertical_gap_offset: float = 0.58,
         portal_radius: float = 0.50,
-        portal_offset_y: float = 1.20,
-        portal_offset_z: float = 0.60,
+        portal_offset_y: float = 1.40,
+        portal_offset_z: float = 0.90,
         endless: bool = False,
         capture_radius: float = 0.30,
         capture_steps: int = 8,
@@ -163,15 +163,19 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
             self._generate_chunk(self._next_index)
             self._next_index += 1
 
-    def _generate_chunk(self, index):
+    def _generate_chunk(self, index, pattern_override=None, gate_override=None):
         rng = np.random.default_rng(self._episode_seed + index * 9973)
         x0 = float(index * self.CHUNK_LEN)
         x1 = x0 + self.CHUNK_LEN
 
         cycle = ("left", "right", "over", "under", "slalom", "portal")
         pattern = "start" if index == 0 else cycle[(index - 1) % len(cycle)]
+        if pattern_override is not None and index > 0:
+            pattern = str(pattern_override)
 
-        if index == 0:
+        if gate_override is not None:
+            gate_y, gate_z = float(gate_override[0]), float(gate_override[1])
+        elif index == 0:
             gate_y, gate_z = 0.0, 1.2
         else:
             prev_y, prev_z = self._gates[index - 1]
@@ -194,12 +198,13 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                 # so the target gate itself moves in both axes as well.
                 side_y = -1.0 if prev_y >= 0.0 else 1.0
                 side_z = -1.0 if prev_z >= 1.4 else 1.0
-                gate_y = float(np.clip(prev_y + side_y * lateral, -2.2, 2.2))
-                if abs(gate_y - prev_y) < 0.7:
-                    gate_y = float(np.clip(prev_y - side_y * lateral, -2.2, 2.2))
-                gate_z = float(np.clip(prev_z + side_z * vertical * 0.9, 0.8, 2.0))
-                if abs(gate_z - prev_z) < 0.4:
-                    gate_z = float(np.clip(prev_z - side_z * vertical * 0.9, 0.8, 2.0))
+                gate_y = float(np.clip(side_y * max(abs(prev_y) + lateral, 1.8), -2.2, 2.2))
+                if abs(gate_y) < 1.3:
+                    gate_y = float(np.clip(side_y * 1.5, -2.2, 2.2))
+                # Force a noticeable climb/dive (not same altitude as drone default).
+                gate_z = float(np.clip(1.2 + side_z * max(self.PORTAL_OFFSET_Z, 0.85), 0.75, 2.15))
+                if abs(gate_z - prev_z) < 0.65:
+                    gate_z = float(np.clip(1.2 - side_z * max(self.PORTAL_OFFSET_Z, 0.85), 0.75, 2.15))
             else:
                 # Two openings: one clearly above and one clearly below the current
                 # flight level. The target takes one of them, forcing a real vertical
@@ -307,8 +312,8 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                 ))
                 cz = float(np.clip(
                     gap_z,
-                    radius + 0.12,
-                    self.CEIL - radius - 0.12,
+                    radius + 0.20,
+                    self.CEIL - radius - 0.20,
                 ))
                 n_strips = 48
                 dy = 2.0 * self.CORRIDOR_HALF / n_strips
@@ -320,15 +325,17 @@ class VkrStreamingPursuitAviary(VkrHoverAviary):
                         half_gap = float(np.sqrt(max(radius ** 2 - d ** 2, 0.0)))
                         lo = max(0.0, cz - half_gap)
                         hi = min(self.CEIL, cz + half_gap)
+                        if lo > 0.05:
+                            add_box(x, strip_y, lo / 2.0,
+                                    thick / 2.0, hy, lo / 2.0, portal_color)
+                        if self.CEIL - hi > 0.05:
+                            add_box(x, strip_y, (hi + self.CEIL) / 2.0,
+                                    thick / 2.0, hy, (self.CEIL - hi) / 2.0,
+                                    portal_color)
                     else:
-                        lo, hi = 0.0, self.CEIL
-                    if lo > 0.05:
-                        add_box(x, strip_y, lo / 2.0,
-                                thick / 2.0, hy, lo / 2.0, portal_color)
-                    if self.CEIL - hi > 0.05:
-                        add_box(x, strip_y, (hi + self.CEIL) / 2.0,
-                                thick / 2.0, hy, (self.CEIL - hi) / 2.0,
-                                portal_color)
+                        # Solid wall outside the circular opening.
+                        add_box(x, strip_y, self.CEIL / 2.0,
+                                thick / 2.0, hy, self.CEIL / 2.0, portal_color)
                 return cy, cz
 
             if pattern in ("left", "right", "slalom"):

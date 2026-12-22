@@ -473,7 +473,7 @@ def parse_args():
     p.add_argument("--vertical-gap-offset", type=float, default=0.65)
     p.add_argument("--portal-radius", type=float, default=0.50)
     p.add_argument("--portal-offset-y", type=float, default=1.20)
-    p.add_argument("--portal-offset-z", type=float, default=0.60)
+    p.add_argument("--portal-offset-z", type=float, default=0.90)
     p.add_argument("--episode-len-sec", type=float, default=8.0)
     p.add_argument("--target-distance-ref", type=float, default=2.5)
 

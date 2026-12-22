@@ -185,7 +185,7 @@ def parse_args():
     parser.add_argument("--vertical-gap-offset", type=float, default=0.58)
     parser.add_argument("--portal-radius", type=float, default=0.50)
     parser.add_argument("--portal-offset-y", type=float, default=1.20)
-    parser.add_argument("--portal-offset-z", type=float, default=0.60)
+    parser.add_argument("--portal-offset-z", type=float, default=0.90)
     parser.add_argument("--target-distance-ref", type=float, default=2.5,
                         help="Desired camera-estimated distance to the red target (m)")
     return parser.parse_args()
