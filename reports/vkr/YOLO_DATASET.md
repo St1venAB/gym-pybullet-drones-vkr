@@ -87,6 +87,7 @@
 - **`VkrPidYoloPerceptionPursuitAviary`**: дополнительно подмешивает стратегию в высокоуровневое действие PPO (`vx *= speed_scale`, `vy += w·vy_bias`, `vz += w·vz_bias`, `w=0.35`) перед преобразованием DSLPID в RPM.
 - Награда `reward_yolo` (вес `0.25` по умолчанию) поощряет обнаружение ближайшего препятствия и совмещение с проёмом; метрики `metric_yolo_*` пишутся в `info` и evaluation/continuous CSV.
 - CLI: `--obs yolo` в `vkr_train_stream.py` и `vkr_play_stream.py`, флаги `--yolo-weights`, `--yolo-conf`, `--yolo-iou`, `--yolo-agnostic`, `--yolo-strategy-weight`, `--yolo-reward-weight`.
+- Smoke-проверка (20 с continuous, `seed=6`, kin-учитель v3b, `--obs yolo --control pid`): при `yolo_strategy_weight=0.35` — `7.07 с`, `reward=321.9`, `final_error=0.63 м`; при `0.0` — `7.00 с`, `reward=260.2`, `final_error=1.30 м`. Оба прогона остановились по attitude-failure учителя (~7 с), без `collision/lost`; strategy улучшила удержание цели, но критерий 60 с для финальной `PPO + ActionType.RPM` политики остаётся отдельной задачей.
 
 ## Ограничения и следующий шаг
 
