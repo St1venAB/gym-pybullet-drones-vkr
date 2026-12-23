@@ -21,13 +21,32 @@ from pathlib import Path
 
 import numpy as np
 import pybullet as p
-from PIL import Image
+from PIL import Image, ImageEnhance
 
 from gym_pybullet_drones.envs.VkrPerceptionPursuitAviary import VkrPerceptionPursuitAviary
 
 CLASSES = ["left", "right", "over", "under", "slalom", "portal", "aperture"]
 PATTERNS = CLASSES[:6]
 APERTURE_ID = 6
+
+
+def _jitter_color(color, rng):
+    jitter = rng.uniform(-0.10, 0.10, size=3)
+    out = np.clip(np.array(color[:3], dtype=float) + jitter, 0.0, 1.0)
+    return [float(out[0]), float(out[1]), float(out[2]), float(color[3] if len(color) > 3 else 1.0)]
+
+
+def _apply_domain_randomization(img: np.ndarray, rng):
+    """Photometric domain randomization (deterministic per-sample)."""
+    im = Image.fromarray(np.asarray(img, dtype=np.uint8))
+    im = ImageEnhance.Brightness(im).enhance(float(rng.uniform(0.72, 1.28)))
+    im = ImageEnhance.Contrast(im).enhance(float(rng.uniform(0.75, 1.35)))
+    im = ImageEnhance.Color(im).enhance(float(rng.uniform(0.65, 1.35)))
+    arr = np.asarray(im, dtype=np.float32)
+    # Small gaussian noise + slight motion-like blur substitute via channel gain.
+    arr *= rng.uniform(0.95, 1.05, size=(1, 1, 3)).astype(np.float32)
+    arr += rng.normal(0.0, 5.0, size=arr.shape).astype(np.float32)
+    return np.clip(arr, 0, 255).astype(np.uint8)
 
 
 def _mask_for_bodies(seg: np.ndarray, body_ids):
@@ -189,11 +208,9 @@ class SingleObstacleScene:
                 pass
             self.env.target_body = None
 
-    def render_pattern(self, pattern: str, image_index: int):
-        rng = self.rng
-        # Clear previous obstacle chunk (index >= 1).
+    def _clear_dynamic_chunks(self, min_index=1):
         for ch in list(self.env._chunks):
-            if ch["index"] < 1:
+            if ch["index"] < min_index:
                 continue
             for body in ch["bodies"]:
                 try:
@@ -203,43 +220,65 @@ class SingleObstacleScene:
             self.env.obstacle_bodies = [
                 b for b in self.env.obstacle_bodies if b not in ch["bodies"]
             ]
-        self.env._chunks = [ch for ch in self.env._chunks if ch["index"] < 1]
-        self.env.obstacle_specs = [
-            sp for sp in self.env.obstacle_specs if sp["chunk"] < 1
-        ]
-        self.env._gates = {k: v for k, v in self.env._gates.items() if k < 1}
-        for key in list(self.env._chunk_pattern):
-            if key >= 1:
-                del self.env._chunk_pattern[key]
-        for key in list(self.env._chunk_speed):
-            if key >= 1:
-                del self.env._chunk_speed[key]
+        self.env._chunks = [ch for ch in self.env._chunks if ch["index"] < min_index]
+        self.env.obstacle_specs = [sp for sp in self.env.obstacle_specs if sp["chunk"] < min_index]
+        self.env._gates = {k: v for k, v in self.env._gates.items() if k < min_index}
+        self.env._chunk_pattern = {k: v for k, v in self.env._chunk_pattern.items() if k < min_index}
+        self.env._chunk_speed = {k: v for k, v in self.env._chunk_speed.items() if k < min_index}
 
-        gap_y, gap_z = _canonical_gate(pattern, rng)
-        # Constant route before/inside chunk 1 so _target_route_at(xp) returns
-        # the exact canonical (gap_y, gap_z) for the visible gate(s).
-        self.env._gates[0] = (gap_y, gap_z)
-        self.env._gates[1] = (gap_y, gap_z)
-        self.env._episode_seed = int(image_index * 7919 + 13)
-        self.env._generate_chunk(
-            1, pattern_override=pattern, gate_override=(gap_y, gap_z)
-        )
-        specs = [sp for sp in self.env.obstacle_specs if sp["chunk"] == 1]
-        if not specs:
-            raise RuntimeError(f"no obstacle specs generated for {pattern}")
+    def render_scene(self, image_index: int, pattern: str = None):
+        """Render either a single canonical pattern or a multi-obstacle corridor view."""
+        rng = self.rng
+        self._clear_dynamic_chunks(min_index=1)
 
-        first_x = min(float(sp["x"]) for sp in specs)
-        if pattern == "slalom":
-            dist = float(rng.uniform(2.2, 6.5))
+        multi = pattern is None
+        if multi:
+            front, back = rng.choice(PATTERNS, size=2, replace=False).tolist()
+            front_gate = _canonical_gate(front, rng)
+            back_gate = _canonical_gate(back, rng)
+            # Avoid two identical-looking lateral colors at very similar Y.
+            if front in ("left", "right") and back in ("left", "right"):
+                if abs(front_gate[0] - back_gate[0]) < 0.7:
+                    back_gate = (-back_gate[0], back_gate[1])
+            self.env._gates[0] = front_gate
+            self.env._gates[1] = front_gate
+            self.env._gates[2] = back_gate
+            self.env._episode_seed = int(image_index * 7919 + 13)
+            self.env._generate_chunk(1, pattern_override=front, gate_override=front_gate)
+            self.env._generate_chunk(2, pattern_override=back, gate_override=back_gate)
+            specs = [sp for sp in self.env.obstacle_specs if sp["chunk"] in (1, 2)]
+            primary = min((sp for sp in specs if sp["chunk"] == 1), key=lambda sp: float(sp["x"]))
+            first_x = float(primary["x"])
+            dist = float(rng.uniform(2.6, 7.5))
         else:
-            dist = float(rng.uniform(1.8, 8.0))
-        primary = min(specs, key=lambda sp: float(sp["x"]))
+            gap_y, gap_z = _canonical_gate(pattern, rng)
+            self.env._gates[0] = (gap_y, gap_z)
+            self.env._gates[1] = (gap_y, gap_z)
+            self.env._episode_seed = int(image_index * 7919 + 13)
+            self.env._generate_chunk(1, pattern_override=pattern, gate_override=(gap_y, gap_z))
+            specs = [sp for sp in self.env.obstacle_specs if sp["chunk"] == 1]
+            primary = min(specs, key=lambda sp: float(sp["x"]))
+            first_x = float(primary["x"])
+            dist = float(rng.uniform(2.2, 6.5) if pattern == "slalom" else rng.uniform(1.8, 8.0))
+
+        if not specs:
+            raise RuntimeError("no obstacle specs generated")
+
+        # Domain randomization of obstacle colors (visual shape remains the same).
+        for body in self.env.obstacle_bodies:
+            try:
+                vis = p.getVisualShapeData(body, physicsClientId=self.env.CLIENT)[0]
+                rgba = _jitter_color(vis[7], rng)
+                p.changeVisualShape(body, -1, rgbaColor=rgba, physicsClientId=self.env.CLIENT)
+            except Exception:
+                pass
+
         aim_y = float(primary.get("gap_y", primary.get("hole_y", 0.0)))
         aim_z = float(primary.get("gap_z", primary.get("hole_z", 1.2)))
         drone_x = first_x - dist
         drone_y = float(np.clip(aim_y + rng.uniform(-0.75, 0.75), -2.3, 2.3))
         drone_z = float(np.clip(
-            (aim_z + rng.uniform(-0.45, 0.45)) if pattern in ("over", "under", "portal")
+            (aim_z + rng.uniform(-0.45, 0.45)) if str(primary["pattern"]) in ("over", "under", "portal")
             else rng.uniform(0.9, 1.75), 0.85, 1.90))
         yaw = float(np.clip(np.arctan2(aim_y - drone_y, dist), -0.30, 0.30))
         yaw += float(rng.uniform(-0.12, 0.12))
@@ -254,7 +293,10 @@ class SingleObstacleScene:
             self.env.DRONE_IDS[0], pos.tolist(), quat, physicsClientId=self.env.CLIENT
         )
 
-        # Identical camera mount to VkrPerceptionPursuitAviary._getDroneImages.
+        # Slight lighting randomization.
+        light_dir = rng.uniform(-1.0, 1.0, size=3)
+        light_dir[2] = abs(light_dir[2]) + 0.2
+
         rot_mat = np.array(p.getMatrixFromQuaternion(quat)).reshape(3, 3)
         cy, sy = np.cos(yaw), np.sin(yaw)
         cam_rot = np.array([[cy, -sy, 0.0], [sy, cy, 0.0], [0.0, 0.0, 1.0]])
@@ -273,67 +315,103 @@ class SingleObstacleScene:
             nearVal=0.05,
             farVal=100.0,
         )
-        seg_flag = p.ER_SEGMENTATION_MASK_OBJECT_AND_LINKINDEX
         _, _, rgba, _, seg = p.getCameraImage(
             width=self.w,
             height=self.h,
             shadow=1,
             viewMatrix=view,
             projectionMatrix=proj,
-            flags=seg_flag,
+            flags=p.ER_SEGMENTATION_MASK_OBJECT_AND_LINKINDEX,
+            lightDirection=light_dir.tolist(),
             renderer=p.ER_TINY_RENDERER,
             physicsClientId=self.env.CLIENT,
         )
         rgb = np.asarray(rgba, dtype=np.uint8).reshape(self.h, self.w, 4)[:, :, :3]
+        rgb = _apply_domain_randomization(rgb, rng)
         seg = np.asarray(seg, dtype=np.int64).reshape(self.h, self.w)
-        return rgb, seg, view, proj, specs, (drone_x, drone_y, drone_z, yaw)
+        return rgb, seg, view, proj, specs, (drone_x, drone_y, drone_z, yaw), multi
+
+    def render_pattern(self, pattern: str, image_index: int):
+        rgb, seg, view, proj, specs, pose, _ = self.render_scene(image_index, pattern=pattern)
+        return rgb, seg, view, proj, specs, pose
 
     def close(self):
         self.env.close()
 
 
-def build_sample(scene, pattern: str, class_id: int, image_index: int):
-    rgb, seg, view, proj, specs, drone_pose = scene.render_pattern(pattern, image_index)
-    mask = _mask_for_bodies(seg, scene.env.obstacle_bodies)
-    obstacle_box = _clip_bbox(_bbox_from_mask(mask), scene.w, scene.h)
-    if obstacle_box is None:
-        return None
-    coverage = float(mask.sum()) / float(scene.w * scene.h)
-    if coverage > 0.90:
-        return None
+def build_sample(scene, pattern, class_id, image_index: int):
+    """Build one labeled sample.
 
-    # Primary spec = nearest gate (for slalom use the first of the two gates).
-    primary = min(specs, key=lambda sp: float(sp["x"]))
-    corners = _aperture_corners(
-        primary,
-        scene.env.CORRIDOR_HALF,
-        scene.env.CEIL,
-        scene.env.PORTAL_RADIUS,
-        scene.rng,
-    )
-    aperture_box = None
-    if corners:
-        pts = _project_points(corners, view, proj, scene.w, scene.h)
-        if len(pts) == 4:
-            aperture_box = _clip_bbox(
-                (min(q[0] for q in pts), min(q[1] for q in pts),
-                 max(q[0] for q in pts), max(q[1] for q in pts)),
-                scene.w, scene.h,
-            )
+    pattern=None => multi-obstacle scene (2 chunks, different patterns).
+    pattern=str  => single canonical pattern (legacy mode).
+    """
+    if pattern is None:
+        rgb, seg, view, proj, specs, drone_pose, _ = scene.render_scene(image_index, pattern=None)
+    else:
+        rgb, seg, view, proj, specs, drone_pose = scene.render_pattern(pattern, image_index)
 
-    lines = [_yolo_line(class_id, obstacle_box, scene.w, scene.h)]
-    boxes = [(class_id, obstacle_box)]
-    if aperture_box is not None:
-        lines.append(_yolo_line(APERTURE_ID, aperture_box, scene.w, scene.h))
-        boxes.append((APERTURE_ID, aperture_box))
+    lines = []
+    boxes = []
+    patterns_in_frame = []
+    by_chunk = {}
+    for sp in specs:
+        by_chunk.setdefault(int(sp["chunk"]), []).append(sp)
+
+    for chunk_idx, chunk_specs in sorted(by_chunk.items()):
+        chunk = next((c for c in scene.env._chunks if c["index"] == chunk_idx), None)
+        if chunk is None:
+            continue
+        body_ids = [b for b in chunk["bodies"]]
+        if not body_ids:
+            continue
+        mask = _mask_for_bodies(seg, body_ids)
+        obstacle_box = _clip_bbox(_bbox_from_mask(mask), scene.w, scene.h)
+        if obstacle_box is None:
+            continue
+        area = (obstacle_box[2]-obstacle_box[0])*(obstacle_box[3]-obstacle_box[1])
+        if area < 500:  # too small / mostly off-screen
+            continue
+        pat = str(chunk_specs[0]["pattern"])
+        if pat not in PATTERNS:
+            continue
+        cid = PATTERNS.index(pat)
+        lines.append(_yolo_line(cid, obstacle_box, scene.w, scene.h))
+        boxes.append((cid, obstacle_box))
+        patterns_in_frame.append(pat)
+
+        # Aperture for the nearest gate in this chunk.
+        primary = min(chunk_specs, key=lambda sp: float(sp["x"]))
+        corners = _aperture_corners(
+            primary, scene.env.CORRIDOR_HALF, scene.env.CEIL, scene.env.PORTAL_RADIUS, scene.rng)
+        if corners:
+            pts = _project_points(corners, view, proj, scene.w, scene.h)
+            if len(pts) == 4:
+                abox = _clip_bbox(
+                    (min(q[0] for q in pts), min(q[1] for q in pts),
+                     max(q[0] for q in pts), max(q[1] for q in pts)),
+                    scene.w, scene.h)
+                if abox is not None:
+                    # Keep aperture only if mostly inside image and reasonably visible.
+                    aw = (abox[2]-abox[0]); ah = (abox[3]-abox[1])
+                    if aw*ah >= 200:
+                        lines.append(_yolo_line(APERTURE_ID, abox, scene.w, scene.h))
+                        boxes.append((APERTURE_ID, abox))
+
+    if not lines:
+        return None
+    coverage = float(_mask_for_bodies(seg, scene.env.obstacle_bodies).sum()) / float(scene.w * scene.h)
+    if coverage > 0.92:
+        return None
     meta = {
         "image_index": int(image_index),
-        "pattern": pattern,
-        "class_id": int(class_id),
+        "pattern": "+".join(patterns_in_frame),
+        "class_id": -1 if pattern is None else int(class_id),
         "coverage": round(coverage, 4),
         "drone": [round(float(v), 4) for v in drone_pose],
-        "primary_spec": primary,
+        "primary_spec": min(specs, key=lambda sp: float(sp["x"])),
         "boxes": boxes,
+        "patterns_in_frame": patterns_in_frame,
+        "multi": pattern is None,
     }
     return rgb, lines, meta
 
@@ -341,6 +419,8 @@ def build_sample(scene, pattern: str, class_id: int, image_index: int):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--per-class", type=int, default=800)
+    ap.add_argument("--multi", type=int, default=300,
+                    help="extra multi-obstacle frames (2 different obstacles per frame)")
     ap.add_argument("--width", type=int, default=640)
     ap.add_argument("--height", type=int, default=480)
     ap.add_argument("--fov", type=float, default=90.0)
@@ -366,66 +446,74 @@ def main():
     ann_id = 1
     counts = {p: 0 for p in PATTERNS}
     t0 = time.time()
-    total = args.per_class * len(PATTERNS)
+    total = args.per_class * len(PATTERNS) + args.multi
     made = 0
 
+    def save_sample(sample, split, stem):
+        nonlocal ann_id, made
+        rgb, lines, meta = sample
+        img_path = out / split / "images" / f"{stem}.png"
+        lbl_path = out / split / "labels" / f"{stem}.txt"
+        Image.fromarray(rgb).save(img_path)
+        lbl_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        image_id = made + 1
+        coco_images.append({
+            "id": image_id,
+            "file_name": f"{split}/images/{stem}.png",
+            "width": args.width,
+            "height": args.height,
+        })
+        for cid, box in meta["boxes"]:
+            x0, y0, x1, y1 = box
+            coco_annotations.append({
+                "id": ann_id, "image_id": image_id, "category_id": cid,
+                "bbox": _coco_bbox(box), "area": round((x1 - x0) * (y1 - y0), 2), "iscrowd": 0,
+            })
+            ann_id += 1
+        rows.append({
+            "file": f"{split}/images/{stem}.png", "split": split, "pattern": meta["pattern"],
+            "class_id": meta["class_id"], "coverage": meta["coverage"],
+            "drone_x": meta["drone"][0], "drone_y": meta["drone"][1], "drone_z": meta["drone"][2], "drone_yaw": meta["drone"][3],
+            "gap_y": meta["primary_spec"].get("gap_y", meta["primary_spec"].get("hole_y")),
+            "gap_z": meta["primary_spec"].get("gap_z", meta["primary_spec"].get("hole_z")),
+            "multi": int(meta.get("multi", False)),
+        })
+        made += 1
+        if made % 400 == 0:
+            print(f"[DATASET] {made}/{total} ({time.time()-t0:.0f}s)", flush=True)
+
     for class_id, pattern in enumerate(PATTERNS):
-        # Shuffle split assignments per class, keeping the exact requested ratio.
         slots = ["train"] * int(round(args.splits[0] * args.per_class))
         slots += ["valid"] * int(round(args.splits[1] * args.per_class))
         slots += ["test"] * (args.per_class - len(slots))
         rng.shuffle(slots)
         attempts = 0
-        while counts[pattern] < args.per_class and attempts < args.per_class * 5:
+        while counts[pattern] < args.per_class and attempts < args.per_class * 6:
             idx = made + attempts
             sample = build_sample(scene, pattern, class_id, idx)
             attempts += 1
             if sample is None:
                 continue
-            rgb, lines, meta = sample
             n = counts[pattern]
-            split = slots[n]
-            stem = f"{pattern}_{n:05d}"
-            img_path = out / split / "images" / f"{stem}.png"
-            lbl_path = out / split / "labels" / f"{stem}.txt"
-            Image.fromarray(rgb).save(img_path)
-            lbl_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
-            coco_images.append({
-                "id": idx + 1,
-                "file_name": f"{split}/images/{stem}.png",
-                "width": args.width,
-                "height": args.height,
-            })
-            for cid, box in meta["boxes"]:
-                x0, y0, x1, y1 = box
-                coco_annotations.append({
-                    "id": ann_id,
-                    "image_id": idx + 1,
-                    "category_id": cid,
-                    "bbox": _coco_bbox(box),
-                    "area": round((x1 - x0) * (y1 - y0), 2),
-                    "iscrowd": 0,
-                })
-                ann_id += 1
-            rows.append({
-                "file": f"{split}/images/{stem}.png",
-                "split": split,
-                "pattern": pattern,
-                "class_id": class_id,
-                "coverage": meta["coverage"],
-                "drone_x": meta["drone"][0],
-                "drone_y": meta["drone"][1],
-                "drone_z": meta["drone"][2],
-                "drone_yaw": meta["drone"][3],
-                "gap_y": meta["primary_spec"].get("gap_y", meta["primary_spec"].get("hole_y")),
-                "gap_z": meta["primary_spec"].get("gap_z", meta["primary_spec"].get("hole_z")),
-            })
+            save_sample(sample, slots[n], f"{pattern}_{n:05d}")
             counts[pattern] += 1
-            made += 1
-            if made % 400 == 0:
-                elapsed = time.time() - t0
-                print(f"[DATASET] {made}/{total} ({elapsed:.0f}s)", flush=True)
         print(f"[DATASET] {pattern}: {counts[pattern]}", flush=True)
+
+    # Multi-obstacle frames: two different obstacles in one frame (corridor context).
+    multi_slots = ["train"] * int(round(args.splits[0] * args.multi))
+    multi_slots += ["valid"] * int(round(args.splits[1] * args.multi))
+    multi_slots += ["test"] * (args.multi - len(multi_slots))
+    rng.shuffle(multi_slots)
+    multi_ok = 0
+    attempts = 0
+    while multi_ok < args.multi and attempts < args.multi * 6:
+        sample = build_sample(scene, None, -1, 10_000 + attempts)
+        attempts += 1
+        if sample is None:
+            continue
+        save_sample(sample, multi_slots[multi_ok], f"multi_{multi_ok:05d}")
+        multi_ok += 1
+    print(f"[DATASET] multi: {multi_ok}", flush=True)
 
     scene.close()
     data_yaml = {

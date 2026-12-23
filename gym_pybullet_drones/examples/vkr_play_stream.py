@@ -15,6 +15,10 @@ from stable_baselines3 import PPO
 from gym_pybullet_drones.envs.VkrStreamingPursuitAviary import VkrStreamingPursuitAviary
 from gym_pybullet_drones.envs.VkrPerceptionPursuitAviary import VkrPerceptionPursuitAviary
 from gym_pybullet_drones.envs.VkrVisionPursuitAviary import VkrVisionPursuitAviary
+from gym_pybullet_drones.envs.VkrYoloPerceptionPursuitAviary import (
+    VkrPidYoloPerceptionPursuitAviary,
+    VkrYoloPerceptionPursuitAviary,
+)
 from gym_pybullet_drones.envs.VkrPidStreamingPursuitAviary import (
     VkrPidStreamingPursuitAviary,
     VkrPidPerceptionPursuitAviary,
@@ -45,14 +49,29 @@ def env_for(obs, args):
         portal_offset_z=args.portal_offset_z,
         endless=args.continuous,
     )
-    if obs == "perception":
+    if obs in ("perception", "yolo"):
         kwargs.update(target_distance_ref=args.target_distance_ref)
+    if obs == "yolo":
+        kwargs.update(
+            img_res=[640, 480], img_frame_per_sec=15, cam_fov=90.0,
+            yolo_weights=getattr(args, "yolo_weights", None),
+            yolo_conf=getattr(args, "yolo_conf", 0.35),
+            yolo_iou=getattr(args, "yolo_iou", 0.45),
+            yolo_agnostic=getattr(args, "yolo_agnostic", True),
+            yolo_reward_weight=getattr(args, "yolo_reward_weight", 0.25),
+        )
+        if args.control == "pid":
+            kwargs.update(yolo_strategy_weight=getattr(args, "yolo_strategy_weight", 0.35))
     if args.control == "pid":
+        if obs == "yolo":
+            return VkrPidYoloPerceptionPursuitAviary(**kwargs)
         if obs == "perception":
             return VkrPidPerceptionPursuitAviary(**kwargs)
         if obs == "vision":
             return VkrPidVisionPursuitAviary(**kwargs)
         return VkrPidStreamingPursuitAviary(**kwargs)
+    if obs == "yolo":
+        return VkrYoloPerceptionPursuitAviary(**kwargs)
     if obs == "perception":
         return VkrPerceptionPursuitAviary(**kwargs)
     if obs == "vision":
@@ -202,7 +221,11 @@ def run_continuous(env, model, output_dir, duration, real_time, seed=None, teach
             "reward": float(reward),
         }
         for k in ("metric_target_visible", "metric_target_ex", "metric_target_ey",
-                  "metric_target_distance_est", "metric_target_distance_err", "metric_target_confidence"):
+                  "metric_target_distance_est", "metric_target_distance_err", "metric_target_confidence",
+                  "metric_yolo_visible", "metric_yolo_class", "metric_yolo_confidence",
+                  "metric_yolo_ap_visible", "metric_yolo_ap_ex", "metric_yolo_ap_ey",
+                  "metric_yolo_dist_est", "metric_yolo_bypass_vy", "metric_yolo_bypass_vz",
+                  "metric_yolo_speed_scale"):
             if k in info:
                 row[k.replace("metric_", "")] = float(info[k])
         rows.append(row)
@@ -278,7 +301,7 @@ def run_continuous(env, model, output_dir, duration, real_time, seed=None, teach
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", required=True)
-    parser.add_argument("--obs", choices=["kin", "perception", "vision"], default="kin")
+    parser.add_argument("--obs", choices=["kin", "perception", "vision", "yolo"], default="kin")
     parser.add_argument("--control", choices=["rpm", "pid"], default="rpm")
     parser.add_argument("--episodes", type=int, default=3)
     parser.add_argument("--gui", type=int, default=1)
@@ -304,6 +327,12 @@ def main():
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--teacher-model", type=str, default=None,
                         help="Kin teacher PPO model for control; perception env still runs CV/metrics.")
+    parser.add_argument("--yolo-weights", default=None)
+    parser.add_argument("--yolo-conf", type=float, default=0.35)
+    parser.add_argument("--yolo-iou", type=float, default=0.45)
+    parser.add_argument("--yolo-agnostic", type=lambda s: str(s).lower() in ("1", "true", "yes"), default=True)
+    parser.add_argument("--yolo-strategy-weight", type=float, default=0.35)
+    parser.add_argument("--yolo-reward-weight", type=float, default=0.25)
     args = parser.parse_args()
 
     os.makedirs(args.output, exist_ok=True)

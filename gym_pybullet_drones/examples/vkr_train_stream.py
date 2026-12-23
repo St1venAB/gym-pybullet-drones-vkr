@@ -21,6 +21,10 @@ from stable_baselines3.common.vec_env import SubprocVecEnv
 from gym_pybullet_drones.envs.VkrStreamingPursuitAviary import VkrStreamingPursuitAviary
 from gym_pybullet_drones.envs.VkrPerceptionPursuitAviary import VkrPerceptionPursuitAviary
 from gym_pybullet_drones.envs.VkrVisionPursuitAviary import VkrVisionPursuitAviary
+from gym_pybullet_drones.envs.VkrYoloPerceptionPursuitAviary import (
+    VkrPidYoloPerceptionPursuitAviary,
+    VkrYoloPerceptionPursuitAviary,
+)
 from gym_pybullet_drones.envs.VkrPidStreamingPursuitAviary import (
     VkrPidStreamingPursuitAviary,
     VkrPidPerceptionPursuitAviary,
@@ -38,6 +42,10 @@ METRIC_KEYS = [
     "metric_lost", "metric_min_ray", "reward_gate",
     "reward_vision", "metric_target_visible", "metric_target_ex", "metric_target_ey",
     "metric_target_distance_est", "metric_target_distance_err", "metric_target_confidence",
+    "reward_yolo", "metric_yolo_visible", "metric_yolo_class", "metric_yolo_confidence",
+    "metric_yolo_ap_visible", "metric_yolo_ap_ex", "metric_yolo_ap_ey",
+    "metric_yolo_dist_est", "metric_yolo_bypass_vy", "metric_yolo_bypass_vz",
+    "metric_yolo_speed_scale",
 ]
 
 VISION_METRIC_KEYS = (
@@ -162,7 +170,7 @@ def parse_args():
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--output-root", default=os.environ.get("VKR_OUTPUT_ROOT", "results/vkr"))
     parser.add_argument("--tag", default=None)
-    parser.add_argument("--obs", choices=["kin", "perception", "vision"], default="kin")
+    parser.add_argument("--obs", choices=["kin", "perception", "vision", "yolo"], default="kin")
     parser.add_argument("--control", choices=["rpm", "pid"], default="rpm")
     parser.add_argument("--pid-vx-limit", type=float, default=2.4)
     parser.add_argument("--pid-vy-limit", type=float, default=1.0)
@@ -188,16 +196,28 @@ def parse_args():
     parser.add_argument("--portal-offset-z", type=float, default=0.90)
     parser.add_argument("--target-distance-ref", type=float, default=2.5,
                         help="Desired camera-estimated distance to the red target (m)")
+    parser.add_argument("--yolo-weights", default=None,
+                        help="YOLO11 checkpoint (default: best available v3/v2/v1 in results/vkr/yolo11)")
+    parser.add_argument("--yolo-conf", type=float, default=0.35)
+    parser.add_argument("--yolo-iou", type=float, default=0.45)
+    parser.add_argument("--yolo-agnostic", type=lambda s: str(s).lower() in ("1", "true", "yes"), default=True)
+    parser.add_argument("--yolo-strategy-weight", type=float, default=0.35,
+                        help="Blend weight of YOLO bypass command in PID-guided mode")
+    parser.add_argument("--yolo-reward-weight", type=float, default=0.25)
     return parser.parse_args()
 
 
 def env_class_for(obs, control="rpm"):
     if control == "pid":
+        if obs == "yolo":
+            return VkrPidYoloPerceptionPursuitAviary
         if obs == "perception":
             return VkrPidPerceptionPursuitAviary
         if obs == "vision":
             return VkrPidVisionPursuitAviary
         return VkrPidStreamingPursuitAviary
+    if obs == "yolo":
+        return VkrYoloPerceptionPursuitAviary
     if obs == "perception":
         return VkrPerceptionPursuitAviary
     if obs == "vision":
@@ -233,9 +253,20 @@ def env_kwargs_for(args):
         portal_offset_y=args.portal_offset_y,
         portal_offset_z=args.portal_offset_z,
     )
-    if args.obs == "perception":
+    if args.obs in ("perception", "yolo"):
         kwargs.update(target_distance_ref=args.target_distance_ref)
-    if args.obs in ("perception", "vision"):
+    if args.obs == "yolo":
+        kwargs.update(img_res=[640, 480], img_frame_per_sec=15, cam_fov=90.0)
+        kwargs.update(
+            yolo_weights=args.yolo_weights,
+            yolo_conf=args.yolo_conf,
+            yolo_iou=args.yolo_iou,
+            yolo_agnostic=args.yolo_agnostic,
+            yolo_reward_weight=args.yolo_reward_weight,
+        )
+        if args.control == "pid":
+            kwargs.update(yolo_strategy_weight=args.yolo_strategy_weight)
+    elif args.obs in ("perception", "vision"):
         kwargs.update(img_res=[128, 96], img_frame_per_sec=15, cam_fov=75.0)
     if args.control == "pid":
         kwargs.update(
